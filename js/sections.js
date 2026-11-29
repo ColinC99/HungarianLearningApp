@@ -193,10 +193,103 @@ export function mergeTimestamps(pasted, before) {
   return songToText(lines);
 }
 
+// ---- song words: each distinct word of a song, practised on its own
+
+const WORD_RE = /[a-záéíóöőúüű]+(?:-[a-záéíóöőúüű]+)*/g;
+/** Very common little words that aren't worth a card of their own. */
+const SKIP = new Set('a az egy és s is nem de hogy ha mint csak már még se sem ne ez én te ő mi ti ők meg el ki be le fel oh ó jaj hé na hey yeah oh la na'.split(' '));
+/** Word-list prompts are split into parts of at most this many words, so the answer is never cut short. */
+export const WORD_PART = 100;
+
+export const wordsOf = (hu) => String(hu).toLowerCase().match(WORD_RE) || [];
+
+/** The song's distinct words, alphabetically (so the list never spells out the lyrics), minus tiny ones. */
+export function songWordList(lines) {
+  const set = new Set();
+  for (const l of lines) for (const w of wordsOf(l.hu)) if (w.length > 1 && !SKIP.has(w)) set.add(w);
+  return [...set].sort((a, b) => a.localeCompare(b, 'hu'));
+}
+
+/** Splits a word list into even parts of at most WORD_PART words (230 → 115 + 115, not 100 + 100 + 30). */
+export function wordParts(words) {
+  const n = Math.max(1, Math.ceil(words.length / WORD_PART));
+  const size = Math.ceil(words.length / n);
+  return Array.from({ length: n }, (_, i) => words.slice(i * size, (i + 1) * size)).filter((p) => p.length);
+}
+
+const WORD_ANSWER = [
+  'Answer with one line per word, in this exact format, and nothing else:',
+  '<word> | <meaning> | <wrong 1> | <wrong 2> | <wrong 3> | <dictionary form>',
+  'The wrong meanings are for a multiple-choice quiz: plausible but WRONG (wrong person, tense or case, or a look-alike word mistaken for another), never a synonym of the right meaning.',
+  'Put all the lines in ONE code block, and don’t stop early or write “…and so on”.',
+];
+
+/** Word-list prompt (no lyrics): for models that won't take song lyrics. part/parts e.g. 1 of 2. */
+export function wordPrompt(song, words, part = 1, parts = 1) {
+  return [
+    'I am learning Hungarian. Below is a list of single words from a song I listen to, in the exact forms they appear in.',
+    'For each word give its English meaning in exactly this form (e.g. "vinnélek" → "I would take you", "házban" → "in the house"), three wrong meanings, and its dictionary form.',
+    'Skip names and words that are not Hungarian.',
+    '',
+    ...WORD_ANSWER,
+    '',
+    `Song: ${song.artist || '?'} – ${song.title || '?'}${parts > 1 ? ` (word list part ${part} of ${parts})` : ''}`,
+    `Words: ${words.join(', ')}`,
+  ].join('\n');
+}
+
+/** Prompt with the lyrics: the model picks the words worth learning and gives their meaning in this song. */
+export function lyricsWordPrompt(song, lines) {
+  return [
+    'I am learning Hungarian (around A2 level) and want to learn the vocabulary of a song I listen to. Its lyrics are below.',
+    'Pick out every word a learner at my level probably doesn’t know yet: skip very basic words (like a, és, nem, van, ez, én), names, and sounds like "oh" or "na". Include each word only once, written exactly as it appears in the lyrics (keep its endings).',
+    'For each word give its English meaning in exactly that form and in the sense it has in this song (e.g. "vinnélek" → "I would take you"), three wrong meanings, and its dictionary form.',
+    '',
+    ...WORD_ANSWER,
+    '',
+    `Song: ${song.artist || '?'} – ${song.title || '?'}`,
+    'Lyrics:',
+    ...lines.map((l) => l.hu),
+  ].join('\n');
+}
+
+/** "vinnélek | I would take you | wrong | wrong | wrong | visz" per line → [{ hu, en, wrong, base }] */
+export function parseWordText(text) {
+  const out = [];
+  const seen = new Set();
+  for (const raw of String(text).split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith('```') || !line.includes('|')) continue;
+    const f = line.split('|').map((s) => s.trim());
+    const hu = f[0].replace(/^\d+[.)]\s*/, '');
+    const k = norm(hu);
+    if (!hu || !f[1] || seen.has(k)) continue;
+    seen.add(k);
+    out.push({ hu, en: f[1], wrong: f.slice(2, 5).filter(Boolean), base: f[5] || '' });
+  }
+  return out;
+}
+
+/** Back to the text format; empty wrong slots are kept when a dictionary form follows them. */
+export function wordsToText(words) {
+  return (words || [])
+    .map((w) => {
+      const f = [w.hu, w.en, ...[0, 1, 2].map((i) => (w.wrong || [])[i] || ''), w.base || ''];
+      while (f.length > 2 && !f[f.length - 1]) f.pop();
+      return f.join(' | ');
+    })
+    .join('\n');
+}
+
 export const newSongId = () => `${Date.now().toString(36)}${Math.floor(Math.random() * 1e6).toString(36)}`;
 
-/** Cards for every unique translated line (choruses count once). onlyId limits it to one song. */
-export function buildSongDeck(songs, onlyId = null) {
+/**
+ * Cards for every unique translated line (choruses count once), or with part 'words' for the song's
+ * words. Word cards are song cards whose "line" is one word, so they share the song machinery.
+ * onlyId limits it to one song.
+ */
+export function buildSongDeck(songs, onlyId = null, part = 'lines') {
+  if (part === 'words') return buildSongWordDeck(songs || [], onlyId);
   const cards = [];
   for (const song of songs || []) {
     if (onlyId && song.id !== onlyId) continue;
@@ -224,6 +317,72 @@ export function buildSongDeck(songs, onlyId = null) {
         answers: null,
         prior: 0.33,
       });
+    });
+  }
+  const byId = new Map(cards.map((c) => [c.id, c]));
+  return {
+    kind: 'songs',
+    cards,
+    byId,
+    pickNew(state, avoid) {
+      for (const c of cards) if (!state.cards[c.id] && !avoid.has(c.group)) return c;
+      return null;
+    },
+  };
+}
+
+/**
+ * One card per word form across all songs (shared memory): the meaning comes from the first song
+ * that has the word, and the card lists every song it's in. onlyId keeps the words of one song.
+ */
+function buildSongWordDeck(songs, onlyId) {
+  const byWord = new Map();
+  for (const song of songs) {
+    for (const w of song.words || []) {
+      const k = norm(w.hu);
+      if (!k || !w.en) continue;
+      if (!byWord.has(k)) byWord.set(k, { k, w, songs: [] });
+      const e = byWord.get(k);
+      if (!e.songs.includes(song)) e.songs.push(song);
+    }
+  }
+  const cards = [];
+  for (const { k, w, songs: inSongs } of byWord.values()) {
+    if (onlyId && !inSongs.some((s) => s.id === onlyId)) continue;
+    const id = `song:w:${hash32(k).toString(36)}`;
+    // An example line from the first song whose lyrics contain this exact form.
+    let example = null;
+    for (const s of inSongs) {
+      const l = s.lines.find((x) => wordsOf(x.hu).some((y) => norm(y) === k));
+      if (l) {
+        example = { song: s, hu: l.hu };
+        break;
+      }
+    }
+    const titles = inSongs.map((s) => `“${s.title || 'Untitled'}”`);
+    const note = [
+      example ? `In ${titles.length > 1 ? `“${example.song.title || 'Untitled'}”` : 'the song'}: “${example.hu}”` : '',
+      titles.length > 1 ? `Found in ${titles.length} songs: ${titles.join(', ')}` : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+    const song = inSongs[0];
+    cards.push({
+      id,
+      kind: 'song',
+      part: 'word',
+      group: id,
+      level: 1,
+      song,
+      songs: inSongs,
+      line: { t: null, hu: w.hu, en: w.en, wrong: w.wrong || [] },
+      label: inSongs.length > 1 ? `${inSongs.length} songs · word` : `${song.artist} – ${song.title} · word`,
+      q: { text: w.hu, lang: 'hu', hint: '' },
+      a: { text: w.en, lang: 'en', sub: w.base && norm(w.base) !== k ? `Dictionary form: ${w.base}` : '', note },
+      audio: null,
+      wrong: w.wrong || [],
+      answers: null,
+      prior: 0.3,
     });
   }
   const byId = new Map(cards.map((c) => [c.id, c]));

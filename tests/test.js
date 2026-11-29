@@ -13,7 +13,7 @@ import V6 from '../data/vocab-6.js';
 import GRAMMAR from '../data/grammar.js';
 import { VERBS } from '../data/verbs.js';
 import SENTENCES from '../data/sentences.js';
-import { parseSentences, buildSentenceDeck, sentenceProgress, parseSongText, songToText, mergeTimestamps, tsToMs, msToTs, buildSongDeck, claudePrompt, applyNumberedAnswer } from '../js/sections.js';
+import { parseSentences, buildSentenceDeck, sentenceProgress, parseSongText, songToText, mergeTimestamps, tsToMs, msToTs, buildSongDeck, claudePrompt, applyNumberedAnswer, songWordList, wordPrompt, lyricsWordPrompt, wordParts, parseWordText, wordsToText } from '../js/sections.js';
 import { parseTrackId, playLine } from '../js/spotify.js';
 
 // A made-up song for the parser and UI tests (no real lyrics in this repo).
@@ -349,6 +349,49 @@ if (!postp || !checkTyped('ház előtt', postp, deck).ok) err('article-less answ
   else if (fl[0].t !== 5100 || fl[2].en !== 'Tonight we go dancing' || fl[1].wrong.join() !== 'x,y,z' || fl[3].en !== '' || fl[5].en !== 'Just one line')
     err(`applyNumberedAnswer filled the wrong lines: ${filled.text}`);
   if (applyNumberedAnswer(bare, SONG_TEXT) !== null) err('a whole pasted song text is not a numbered answer');
+
+  // Song words: an alphabetical word list (never lyric lines) for the prompt; answers become word cards.
+  const wl = songWordList(lines);
+  if (wl.length !== 14 || wl.includes('nem') || wl.includes('egy') || wl[0] !== 'este' || wl[wl.length - 1] !== 'vagy') err(`songWordList gave: ${wl.join(', ')}`);
+  const wp = wordPrompt(song, wl);
+  if (wp.includes('Ma este táncolni') || wp.includes('Hol vagy') || !wp.includes('Words: este, félek, fordítás')) err('the word prompt must list single words alphabetically, never lyric lines');
+  const WT = '```\ntáncolni | to dance | to sing | to run | danced | táncol\nkedvesem | my dear | your dear | his dear | my enemy | kedves\nmost | now | then | never | soon\nmost | a duplicate | x | y | z\nsor | row |  |  |  | sor\n```';
+  const ws = parseWordText(WT);
+  if (ws.length !== 4 || ws[0].base !== 'táncol' || ws[1].wrong.length !== 3 || ws[2].base !== '' || ws[2].en !== 'now' || ws[3].wrong.length || ws[3].base !== 'sor')
+    err(`parseWordText gave: ${JSON.stringify(ws)}`);
+  if (JSON.stringify(parseWordText(wordsToText(ws))) !== JSON.stringify(ws)) err(`word text does not round-trip: ${wordsToText(ws)}`);
+  const wsong = { ...song, words: ws };
+  const wd = buildSongDeck([wsong], null, 'words');
+  if (wd.cards.length !== 4 || wd.cards.some((c) => c.part !== 'word' || c.audio)) err('song word deck: expected 4 word cards without audio');
+  const kc = wd.cards.find((c) => c.q.text === 'kedvesem');
+  if (!kc || !kc.a.note.includes('Hol vagy most, kedvesem?') || kc.a.sub !== 'Dictionary form: kedves') err(`song word card: context or dictionary form missing: ${kc && JSON.stringify(kc.a)}`);
+  if (wd.cards.find((c) => c.q.text === 'sor').a.sub) err('song word card: no dictionary form line when it equals the word');
+  if (buildSongDeck([wsong]).cards.some((c) => c.part === 'word')) err('the lines deck should not contain word cards');
+
+  // The same word in two songs is one card (shared memory), listing both songs; the first song's meaning wins.
+  const other = { id: 's2', title: 'Másik dal', artist: 'Valaki', spotify: '', lines: parseSongText('Szia, kedvesem\nMegyek haza'), words: parseWordText('kedvesem | my darling | a | b | c | kedves\nhaza | home | x | y | z') };
+  const both = buildSongDeck([wsong, other], null, 'words');
+  const shared = both.cards.filter((c) => c.q.text === 'kedvesem');
+  if (both.cards.length !== 5 || shared.length !== 1) err(`merged word deck: expected 5 cards with kedvesem once, got ${both.cards.length} (${shared.length}×)`);
+  else {
+    const c = shared[0];
+    if (c.a.text !== 'my dear' || c.songs.length !== 2 || !/Found in 2 songs: “Próbadal”, “Másik dal”/.test(c.a.note) || c.label !== '2 songs · word') err(`merged word card looks wrong: ${c.label} · ${c.a.text} · ${c.a.note}`);
+    const only2 = buildSongDeck([wsong, other], 's2', 'words').cards;
+    if (only2.length !== 2 || !only2.some((x) => x.id === c.id)) err('one song’s word deck should reuse the shared card (same memory)');
+  }
+
+  // Word-list prompts split evenly when long; the lyrics prompt carries the lyrics without timestamps.
+  const many = Array.from({ length: 230 }, (_, i) => `szó${i}`);
+  const sizes = wordParts(many).map((p) => p.length);
+  if (sizes.join() !== '77,77,76' || wordParts(many.slice(0, 150)).map((p) => p.length).join() !== '75,75' || wordParts(many.slice(0, 100)).length !== 1 || wordParts([]).length !== 0)
+    err(`wordParts gave ${sizes.join()}`);
+  if (!wordPrompt(song, many.slice(0, 115), 1, 2).includes('(word list part 1 of 2)')) err('a split word list should say which part it is');
+  const lp = lyricsWordPrompt(song, lines);
+  if (!lp.includes('\nMa este táncolni megyünk\n') || lp.includes('[00:') || lp.includes('Tonight')) err('the lyrics word prompt should hold the plain lyric lines only');
+  for (const c of wd.cards) {
+    const opts = buildChoices(c, wd, { mix: {} }, rand);
+    if (opts.length !== 4 || opts.filter((o) => o.correct).length !== 1 || new Set(opts.map((o) => norm(o.text))).size !== 4) err(`song word card ${c.q.text}: bad options ${opts.map((o) => o.text).join(' / ')}`);
+  }
   for (const [link, id] of [
     ['https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC?si=abc123', '4uLU6hMCjMI75M1A2tKUQC'],
     ['https://open.spotify.com/intl-de/track/4uLU6hMCjMI75M1A2tKUQC', '4uLU6hMCjMI75M1A2tKUQC'],
@@ -680,6 +723,8 @@ async function uiTest() {
       type(title, 'Próbadal');
       type($('#song-text'), SONG_TEXT);
       type(link, 'https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC?si=x');
+      if (!/14 different words/.test($('#word-status').textContent)) err(`UI: word status says "${$('#word-status').textContent}"`);
+      type($('#word-text'), 'táncolni | to dance | to sing | to run | danced | táncol\nkedvesem | my dear | your dear | his dear | my enemy | kedves\nmost | now | then | never | soon');
       const status = $('#song-status').textContent;
       if (!/6 lines · 5 translated/.test(status)) err(`UI: song editor status says "${status}"`);
       [...ed.querySelectorAll('button')].find((b) => b.textContent === 'Save').click();
@@ -692,6 +737,18 @@ async function uiTest() {
         if (!/Teszt Elek – Próbadal/.test(k)) err(`UI: song practice showed "${k}"`);
         if (!$('.q-actions a')) err('UI: a song with a Spotify link should offer “Open in Spotify”');
         for (let i = 0; i < 6; i++) if (!(await answerAndNext(i))) err(`UI: song card ${i} did not have 4 options`);
+        if ((stored().songs[0].words || []).length !== 3) err('UI: the song’s words were not saved');
+        $$('.song-part button')[1].click(); // Words
+        await sleep(20);
+        const wk = $('.kind') ? $('.kind').textContent : '';
+        if (!/· word/.test(wk)) err(`UI: Songs → Words showed "${wk}"`);
+        if ($('.q-actions')) err('UI: word cards should not offer Spotify buttons');
+        for (let i = 0; i < 3; i++) if (!(await answerAndNext(i))) err(`UI: song word card ${i} did not have 4 options`);
+        const wordCards = Object.keys(stored().cards).filter((id) => /^song:w:/.test(id)).length;
+        if (wordCards !== 3) err(`UI: expected the 3 song words practised, got ${wordCards}`);
+        ui.steps.push(`song words ok · ${wordCards} words practised`);
+        $$('.song-part button')[0].click(); // back to Lines for the rest of the test
+        await sleep(20);
         ui.steps.push(`songs ok · ${stored().songs.length} song saved · ${Object.keys(stored().cards).filter((id) => id.startsWith('song:')).length} lines practised`);
       }
     }

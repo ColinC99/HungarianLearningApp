@@ -7,11 +7,11 @@ import { loadState, saveState, freshState, normalizeState, requestPersistence, b
 import { h, dayKey, fmtHours, fold, showEn, norm } from './util.js';
 import { checkTyped } from './check.js';
 import { initSpeech, speak, speechSupported, hasHungarianVoice } from './speech.js';
-import { buildSentenceDeck, sentenceProgress, buildSongDeck, parseSongText, songToText, mergeTimestamps, fetchLyrics, claudePrompt, applyNumberedAnswer, newSongId } from './sections.js';
+import { buildSentenceDeck, sentenceProgress, buildSongDeck, parseSongText, songToText, mergeTimestamps, fetchLyrics, claudePrompt, applyNumberedAnswer, newSongId, songWordList, wordPrompt, lyricsWordPrompt, wordParts, parseWordText, wordsToText } from './sections.js';
 import * as spotify from './spotify.js';
 import { ICON } from './icons.js';
 
-const APP_VERSION = '1.4.2';
+const APP_VERSION = '1.5.0';
 
 const deck = buildDeck();
 if (deck.problems.length) console.warn('Deck problems:', deck.problems);
@@ -25,7 +25,8 @@ const vocabOpen = (st) => S.levelProgress(deck, st.cards, st.levelFloor, st.reti
 const sentDeck = buildSentenceDeck();
 sentDeck.vocabOpen = vocabOpen;
 let songDeck = buildSongDeck(state.songs);
-const sessions = { cards: S.newSession('smart'), sentences: S.newSession('smart'), songs: S.newSession('smart') };
+let songWordDeck = buildSongDeck(state.songs, null, 'words');
+const sessions = { cards: S.newSession('smart'), sentences: S.newSession('smart'), songs: S.newSession('smart'), songwords: S.newSession('smart') };
 
 const root = document.getElementById('app');
 const toastEl = h('div', { class: 'toast', role: 'status', 'aria-live': 'polite' });
@@ -64,6 +65,7 @@ const ui = {
   section: savedSection(), // cards | sentences | songs
   songView: 'practice', // practice | library | edit
   songFilter: null, // practise one song only
+  songPart: 'lines', // lines | words
   songEdit: null, // the song being edited
   pick: null, // { card, reason }
   options: [], // multiple-choice options for the current card
@@ -132,22 +134,28 @@ function focusInput() {
 
 // ---------------------------------------------------------------- study logic
 
-const ses = () => sessions[ui.section];
+const ses = () => (ui.section === 'songs' && ui.songPart === 'words' ? sessions.songwords : sessions[ui.section]);
 
 /** The cards the current section draws from. */
 function activeDeck() {
   if (ui.section === 'sentences') return sentDeck;
-  if (ui.section === 'songs') return ui.songFilter ? buildSongDeck(state.songs, ui.songFilter) : songDeck;
+  if (ui.section === 'songs') {
+    const part = ui.songPart === 'words' ? 'words' : 'lines';
+    if (ui.songFilter) return buildSongDeck(state.songs, ui.songFilter, part);
+    return part === 'words' ? songWordDeck : songDeck;
+  }
   return deck;
 }
 
 /** Where a card's wrong options come from. */
-const choiceDeck = (card) => (card.kind === 'song' ? songDeck : card.kind === 'sentence' ? sentDeck : deck);
+const choiceDeck = (card) => (card.kind === 'song' ? (card.part === 'word' ? songWordDeck : songDeck) : card.kind === 'sentence' ? sentDeck : deck);
 
 function rebuildSongs() {
   songDeck = buildSongDeck(state.songs);
+  songWordDeck = buildSongDeck(state.songs, null, 'words');
   clearChoiceCache('song:');
   sessions.songs = S.newSession('smart');
+  sessions.songwords = S.newSession('smart');
   if (ui.section === 'songs') ui.pick = null;
 }
 
@@ -422,12 +430,36 @@ function songBar() {
         onClick: () => {
           ui.songFilter = id;
           sessions.songs = S.newSession('smart');
+          sessions.songwords = S.newSession('smart');
           ui.pick = null;
           render();
         },
       },
       label,
     );
+  const part = (k, label) =>
+    h(
+      'button',
+      {
+        class: ui.songPart === k ? 'on' : '',
+        onClick: () => {
+          if (ui.songPart === k) return;
+          ui.songPart = k;
+          ui.pick = null;
+          render();
+        },
+      },
+      label,
+    );
+  return h(
+    'div',
+    { class: 'song-bar' },
+    h('div', { class: 'seg-ctl song-part' }, part('lines', 'Lines'), part('words', 'Words')),
+    songModes(chip),
+  );
+}
+
+function songModes(chip) {
   return h(
     'div',
     { class: 'modes' },
@@ -449,7 +481,9 @@ function songBar() {
 
 function emptyView() {
   let msg;
-  if (ui.section === 'songs') msg = ['No translated lines yet.', 'Open “Manage songs”, then add English translations to a song’s lines.'];
+  if (ui.section === 'songs' && ui.songPart === 'words')
+    msg = ['No song words yet.', 'Open “Manage songs”, choose a song (Edit), and under Words tap “Copy word prompt”, then “Paste words”.'];
+  else if (ui.section === 'songs') msg = ['No translated lines yet.', 'Open “Manage songs”, then add English translations to a song’s lines.'];
   else if (ui.section === 'sentences') msg = ['You’ve met every open sentence.', 'More open up as these become familiar and as your word levels grow. Your reviews will come back here.'];
   else if (sessions.cards.mode === 'mistakes') msg = ['No mistakes to drill yet.', 'Switch to Smart mix and go make some — that’s how this works.'];
   else msg = ['Nothing to show right now.', 'New material unlocks as you master what you’ve met. Try Smart mix or check Progress → Levels.'];
@@ -577,6 +611,7 @@ function bulkAdd() {
 function practiseSong(id) {
   ui.songFilter = id;
   sessions.songs = S.newSession('smart');
+  sessions.songwords = S.newSession('smart');
   ui.songView = 'practice';
   ui.pick = null;
   render();
@@ -591,7 +626,7 @@ function songLibrary() {
       'div',
       { class: 'songs-head' },
       h('h2', {}, 'Your songs'),
-      songDeck.cards.length ? h('button', { class: 'btn ghost small', onClick: () => practiseSong(null) }, 'Practise all →') : null,
+      songDeck.cards.length || songWordDeck.cards.length ? h('button', { class: 'btn ghost small', onClick: () => practiseSong(null) }, 'Practise all →') : null,
     ),
     list.length
       ? null
@@ -605,7 +640,7 @@ function songLibrary() {
       { class: 'song-list' },
       list.map((s) => {
         const translated = s.lines.filter((l) => l.en).length;
-        const met = songDeck.cards.filter((c) => c.song.id === s.id && state.cards[c.id]).length;
+        const met = [...songDeck.cards, ...songWordDeck.cards].filter((c) => (c.songs || [c.song]).some((x) => x.id === s.id) && state.cards[c.id]).length;
         const playable = s.spotify && s.lines.some((l) => l.t != null);
         return h(
           'li',
@@ -615,12 +650,12 @@ function songLibrary() {
             { class: 'song-main' },
             h('b', {}, s.title || 'Untitled'),
             h('div', { class: 'muted' }, s.artist || ''),
-            h('div', { class: 'fine' }, `${translated}/${s.lines.length} lines translated · ${met} practised${playable ? ' · ▶ Spotify' : ''}`),
+            h('div', { class: 'fine' }, `${translated}/${s.lines.length} lines translated · ${(s.words || []).length} words · ${met} practised${playable ? ' · ▶ Spotify' : ''}`),
           ),
           h(
             'div',
             { class: 'song-btns' },
-            translated ? h('button', { class: 'btn ghost small', onClick: () => practiseSong(s.id) }, 'Practise') : null,
+            translated || (s.words || []).length ? h('button', { class: 'btn ghost small', onClick: () => practiseSong(s.id) }, 'Practise') : null,
             h('button', { class: `btn ${translated ? 'ghost' : 'primary'} small`, onClick: () => openEditor(s) }, translated ? 'Edit' : 'Translate'),
           ),
         );
@@ -633,8 +668,8 @@ function songLibrary() {
 
 function openEditor(song) {
   ui.songEdit = song
-    ? { id: song.id, title: song.title, artist: song.artist, link: song.spotify ? spotify.trackUrl(song.spotify) : '', text: songToText(song.lines) }
-    : { id: null, title: '', artist: '', link: '', text: '' };
+    ? { id: song.id, title: song.title, artist: song.artist, link: song.spotify ? spotify.trackUrl(song.spotify) : '', text: songToText(song.lines), words: wordsToText(song.words) }
+    : { id: null, title: '', artist: '', link: '', text: '', words: '' };
   ui.songView = 'edit';
   render();
 }
@@ -654,6 +689,7 @@ function setEditorText(text, status) {
   if (ta) ta.value = text;
   const st = document.getElementById('song-status');
   if (st) st.textContent = status || songStatus(text);
+  refreshWords();
 }
 
 async function findLyrics() {
@@ -701,6 +737,76 @@ async function pasteAnswer() {
   }
 }
 
+function songWordStatus(E) {
+  const have = parseWordText(E.words || '');
+  const all = songWordList(parseSongText(E.text));
+  if (!all.length) return 'Add the lyrics first — the word list comes from them.';
+  return `${all.length} different words in the lyrics · ${have.length} with meanings · ${have.filter((w) => w.wrong.length >= 3).length} with wrong options`;
+}
+
+/** The word-list fallback: one button per part (long songs are split so no answer gets cut short). */
+function wordPartButtons(E) {
+  const parts = wordParts(songWordList(parseSongText(E.text)));
+  if (!parts.length) return [];
+  return parts.map((p, i) =>
+    h('button', { class: 'btn ghost small', onClick: () => copyWordPrompt('list', i) }, parts.length > 1 ? `Word list ${i + 1} of ${parts.length}` : 'Word list only'),
+  );
+}
+
+/** Updates the word status line and the part buttons after the lyrics or words change. */
+function refreshWords(status) {
+  const E = ui.songEdit;
+  if (!E) return;
+  const st = document.getElementById('word-status');
+  if (st) st.textContent = status || songWordStatus(E);
+  const row = document.getElementById('word-parts');
+  if (row) row.replaceChildren(...wordPartButtons(E));
+}
+
+function setWordText(text, status) {
+  const E = ui.songEdit;
+  E.words = text;
+  const ta = document.getElementById('word-text');
+  if (ta) ta.value = text;
+  refreshWords(status);
+}
+
+/** kind 'lyrics': the lyrics, and the model picks the words. kind 'list': part i of the word list only. */
+async function copyWordPrompt(kind = 'lyrics', i = 0) {
+  const E = ui.songEdit;
+  const lines = parseSongText(E.text);
+  const words = songWordList(lines);
+  if (!words.length) return toast('Add the lyrics first — the words come from them.');
+  const parts = wordParts(words);
+  const text = kind === 'lyrics' ? lyricsWordPrompt(E, lines) : wordPrompt(E, parts[i], i + 1, parts.length);
+  try {
+    await navigator.clipboard.writeText(text);
+    toast(
+      kind === 'lyrics'
+        ? 'Word prompt copied. Paste it into the chat, copy the answer, then tap “Paste words”.'
+        : `Word list ${parts.length > 1 ? `${i + 1} of ${parts.length} ` : ''}copied (${parts[i].length} words). Paste it into the chat, copy the answer, then tap “Paste words”.`,
+    );
+  } catch (e) {
+    toast('Couldn’t copy automatically — try again.');
+  }
+}
+
+async function pasteWords() {
+  try {
+    const t = await navigator.clipboard.readText();
+    const words = parseWordText(t);
+    if (!words.length) return toast('That doesn’t look like a word list (word | meaning | wrong | wrong | wrong | dictionary form).');
+    // Merge: new meanings replace old ones for the same word, other words stay.
+    const E = ui.songEdit;
+    const byWord = new Map(parseWordText(E.words || '').map((w) => [norm(w.hu), w]));
+    for (const w of words) byWord.set(norm(w.hu), w);
+    setWordText(wordsToText([...byWord.values()]));
+    toast(`Pasted ${words.length} words. Save when you’re done.`);
+  } catch (e) {
+    toast('Long-press inside the Words box and choose Paste instead.');
+  }
+}
+
 function saveSong() {
   const E = ui.songEdit;
   const lines = parseSongText(E.text);
@@ -708,7 +814,7 @@ function saveSong() {
   if (!lines.length) return toast('Add the lyrics first.');
   const track = spotify.parseTrackId(E.link);
   if (E.link.trim() && !track) return toast('That isn’t a Spotify song link. In Spotify: ⋯ → Share → Copy link (it contains /track/).');
-  const song = { id: E.id || newSongId(), title: E.title.trim(), artist: E.artist.trim(), spotify: track, lines };
+  const song = { id: E.id || newSongId(), title: E.title.trim(), artist: E.artist.trim(), spotify: track, lines, words: parseWordText(E.words || '') };
   const i = state.songs.findIndex((s) => s.id === song.id);
   if (i >= 0) state.songs[i] = song;
   else state.songs.push(song);
@@ -718,7 +824,8 @@ function saveSong() {
   ui.songEdit = null;
   render();
   const tr = lines.filter((l) => l.en).length;
-  toast(tr ? `Saved — ${tr} lines ready to practise.` : 'Saved. Add translations to practise it.');
+  const nw = song.words.length;
+  toast(tr || nw ? `Saved — ${tr} lines${nw ? ` and ${nw} words` : ''} ready to practise.` : 'Saved. Add translations to practise it.');
 }
 
 function deleteSong() {
@@ -750,6 +857,7 @@ function songEditor() {
       E.text = e.target.value;
       const st = document.getElementById('song-status');
       if (st) st.textContent = songStatus(E.text);
+      refreshWords();
     },
   });
   return h(
@@ -769,6 +877,32 @@ function songEditor() {
     ta,
     h('div', { class: 'fine', id: 'song-status' }, songStatus(E.text)),
     h('div', { class: 'btn-row' }, h('button', { class: 'btn ghost', onClick: copyPrompt }, 'Copy for Claude'), h('button', { class: 'btn ghost', onClick: pasteAnswer }, 'Paste answer')),
+    h('h3', { class: 'editor-sub' }, 'Words (optional)'),
+    h(
+      'p',
+      { class: 'fine' },
+      'Practise the song’s words one by one (Songs → Words). ',
+      h('b', {}, 'Copy word prompt'),
+      ' sends the lyrics and lets the model pick the words worth learning; copy its answer and tap ',
+      h('b', {}, 'Paste words'),
+      '. Each line reads: word | meaning | three wrong meanings | dictionary form. If a model won’t take lyrics, use the word list buttons instead — they contain only single words, split into parts for long songs.',
+    ),
+    h('textarea', {
+      class: 'lyrics words',
+      id: 'word-text',
+      rows: '6',
+      spellcheck: 'false',
+      lang: 'hu',
+      placeholder: 'vinnélek | I would take you | you would take me | I took you | I will take you | visz',
+      value: E.words || '',
+      onInput: (e) => {
+        E.words = e.target.value;
+        refreshWords();
+      },
+    }),
+    h('div', { class: 'fine', id: 'word-status' }, songWordStatus(E)),
+    h('div', { class: 'btn-row' }, h('button', { class: 'btn ghost', onClick: () => copyWordPrompt('lyrics') }, 'Copy word prompt'), h('button', { class: 'btn ghost', onClick: pasteWords }, 'Paste words')),
+    h('div', { class: 'btn-row', id: 'word-parts' }, wordPartButtons(E)),
     field('link', 'Spotify link (optional)', 'In Spotify: ⋯ → Share → Copy link'),
     h(
       'div',
@@ -809,7 +943,7 @@ async function playLine(card, btn) {
 
 /** Song cards: hear the line through Spotify, or at least open the song. */
 function songActions(card) {
-  if (card.kind !== 'song' || !card.song.spotify) return null;
+  if (card.kind !== 'song' || card.part === 'word' || !card.song.spotify) return null;
   const btns = [];
   if (card.audio && spotify.isConnected()) {
     const b = h('button', { class: 'btn ghost small', type: 'button', onClick: (e) => playLine(card, e.currentTarget) }, '▶ Play line');
@@ -893,7 +1027,8 @@ function detailsPanel(card, reason) {
   const tip = {
     sentence: 'Knew it already? Tap “Too easy” — it skips the sentence for weeks and opens harder ones sooner.',
     song: 'Knew it already? Tap “Too easy” — it skips the line for weeks.',
-  }[card.kind];
+    word: 'Knew it already? Tap “Too easy” — it skips the word for weeks.',
+  }[card.part === 'word' ? 'word' : card.kind];
   return h(
     'div',
     { class: `details ${ok ? 'ok' : 'bad'}` },
@@ -1083,7 +1218,7 @@ function statsView() {
     d.setDate(d.getDate() + 1);
   }
   const maxV = Math.max(10, ...days.map((x) => x.v[0]));
-  const tough = [...deck.cards, ...sentDeck.cards, ...songDeck.cards]
+  const tough = [...deck.cards, ...sentDeck.cards, ...songDeck.cards, ...songWordDeck.cards]
     .map((card) => ({ card, cs: state.cards[card.id] }))
     .filter((x) => x.cs && x.cs.w > 0 && !(x.card.word && state.retired[x.card.word.id]))
     .sort((a, b) => b.cs.d - a.cs.d || b.cs.w - a.cs.w)
@@ -1105,6 +1240,7 @@ function statsView() {
       masteryRow('Grammar & conjugation', masteryCounts((x) => x.kind !== 'vocab')),
       masteryRow('Sentences', masteryCounts(() => true, sentDeck.cards)),
       songDeck.cards.length ? masteryRow('Song lines', masteryCounts(() => true, songDeck.cards)) : null,
+      songWordDeck.cards.length ? masteryRow('Song words', masteryCounts(() => true, songWordDeck.cards)) : null,
       h('p', { class: 'fine' }, 'Strong = you’d likely still remember it in 3 weeks. Familiar = at least a day. Learning = less than a day.'),
     ),
     h(

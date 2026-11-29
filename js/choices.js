@@ -266,7 +266,8 @@ function verbPool(card, deck) {
 function songPool(card, deck) {
   const out = [];
   const me = N(card.line.en);
-  for (const w of card.wrong) out.push({ text: w, lang: 'en', why: 'mistranslation', wrong: true, s: 9 });
+  const why = card.part === 'word' ? 'wrong meaning' : 'mistranslation';
+  for (const w of card.wrong) out.push({ text: w, lang: 'en', why, wrong: true, s: 9 });
   for (const c of deck.cards) {
     if (c === card || !c.line.en || N(c.line.en) === me) continue;
     const a = card.line.en.length;

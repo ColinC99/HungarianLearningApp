@@ -1,5 +1,5 @@
 // Offline support. Bump VERSION whenever any file changes so phones pick up the update.
-const VERSION = '1.4.2';
+const VERSION = '1.5.0';
 const CACHE = `szokincs-${VERSION}`;
 const ASSETS = [
   './',

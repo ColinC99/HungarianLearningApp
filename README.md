@@ -138,6 +138,20 @@ stored only on your phone (and in your backups).
 `Artist – Title`. The app looks each one up on LRCLIB and saves the lyrics (and timestamps when there are any).
 Songs that still need translating show a **Translate** button that opens the editor for Copy for Claude → Paste answer.
 
+**Song words:** in the editor's *Words* area, **Copy word prompt** sends the lyrics and asks the model to pick the
+words an A2 learner probably doesn't know yet, with their meaning in that song. If a model won't take lyrics, the
+**Word list** buttons send only the song's distinct words (alphabetical, minus tiny ones like *a, és, nem*), split
+into parts of at most 100 so no answer gets cut short. Either way the answer has one line per word, and
+**Paste words** adds it:
+
+```
+vinnélek | I would take you | you would take me | I took you | I will take you | visz
+```
+
+That's the word, its meaning in that form, three wrong meanings, and the dictionary form. Practise them under
+Songs → **Words**. After you answer, each card shows the dictionary form and the lyric line the word comes from.
+A word that appears in several songs is one card with one memory, and it lists all those songs.
+
 You can edit the lines any time (Manage songs → Edit). Each line reads:
 
 ```

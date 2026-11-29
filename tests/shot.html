@@ -30,6 +30,12 @@
         title: 'Próbadal',
         artist: 'Teszt Elek',
         spotify: p.get('spotify') === '0' ? '' : '4uLU6hMCjMI75M1A2tKUQC',
+        words: [
+          { hu: 'táncolni', en: 'to dance', wrong: ['to sing', 'to run', 'danced'], base: 'táncol' },
+          { hu: 'kedvesem', en: 'my dear', wrong: ['your dear', 'his dear', 'my enemy'], base: 'kedves' },
+          { hu: 'semmitől', en: 'of nothing', wrong: ['of everything', 'from someone', 'with nothing'], base: 'semmi' },
+          { hu: 'elfogy', en: 'runs out', wrong: ['runs away', 'ran out', 'catches'], base: 'elfogy' },
+        ],
         lines: [
           { t: 5100, hu: 'Ma este táncolni megyünk', en: 'Tonight we are going dancing', wrong: ['Yesterday we went dancing', 'Tonight we are not going dancing', 'Tonight they are going dancing'] },
           { t: 9800, hu: 'Hol vagy most, kedvesem?', en: 'Where are you now, my dear?', wrong: ['Where were you then, my dear?', 'Why are you here, my dear?', 'Where am I now, my dear?'] },
@@ -154,7 +160,12 @@
         } else if (step === 'song' || step === 'library' || step === 'editor') {
           $$('.sections button')[2].click();
           await sleep(30);
+          if (step === 'song' && p.get('part') === 'words') {
+            $$('.song-part button')[1].click();
+            await sleep(30);
+          }
           if (step === 'song' && p.get('answer')) $$('.option')[Number(p.get('answer'))].click();
+          if (step === 'song' && p.get('scroll')) $(p.get('scroll')).scrollIntoView();
           if (step === 'library') {
             $('.mode.manage').click();
             await sleep(30);
@@ -170,6 +181,10 @@
             ]) {
               el.value = v;
               el.dispatchEvent(new Event('input'));
+            }
+            if (p.get('scroll')) {
+              await sleep(20);
+              $(p.get('scroll')).scrollIntoView();
             }
           }
         } else if (step === 'retired') {

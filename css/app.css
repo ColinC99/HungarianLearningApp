@@ -1560,3 +1560,20 @@ h2 {
   margin-top: 8px;
   width: 100%;
 }
+
+/* Songs: Lines / Words switch, and the Words area of the editor */
+.song-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.seg-ctl.song-part {
+  margin: 0;
+}
+.editor-sub {
+  margin: 18px 0 2px;
+  font-size: 17px;
+}
+.lyrics.words {
+  min-height: 140px;
+}
