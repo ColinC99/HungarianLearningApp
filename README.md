@@ -131,7 +131,7 @@ stored only on your phone (and in your backups).
 
 1. **Study → Songs → + Add a song.** Enter the artist and title.
 2. **Find lyrics online** looks the song up on [LRCLIB](https://lrclib.net), a free lyrics database. When it has synced lyrics, every line comes with its timestamp. You can also paste the lyrics yourself.
-3. **Copy for Claude**, paste it into the Claude app, and copy the code block from the answer. It holds each line with a natural English translation and three tempting wrong ones (wrong tense, flipped negation, a look-alike word mistaken for another).
+3. **Copy for Claude**, paste it into the Claude app, and copy the code block from the answer. The prompt numbers the song's lines, and Claude answers with only the numbers, a natural English translation and three tempting wrong ones (wrong tense, flipped negation, a look-alike word mistaken for another). Claude isn't asked to write the lyrics back out, which it won't do for copyrighted songs. Don't change the lines between copying and pasting, so the numbers still match.
 4. **Paste answer**, check the line counts, add the song's Spotify link if you like (Spotify → ⋯ → Share → Copy link), and **Save**.
 
 **Adding several songs at once:** Manage songs → *+ Add several songs at once*, then write one song per line as

@@ -258,19 +258,64 @@ export async function fetchLyrics(artist, title) {
   return { lines, synced: synced.length > 0, artist: hit.artistName, title: hit.trackName };
 }
 
-/** A prompt to paste into Claude: it returns the lines with a translation and three wrong ones each. */
+/** The distinct lines of a song in order (a chorus counts once) — numbered 1, 2, 3… in the Claude prompt. */
+export function distinctLines(lines) {
+  const seen = new Set();
+  const out = [];
+  for (const l of lines) {
+    const k = norm(l.hu);
+    if (!k || seen.has(k)) continue;
+    seen.add(k);
+    out.push(l.hu);
+  }
+  return out;
+}
+
+/**
+ * A prompt to paste into the Claude app. Claude only has to answer with numbers and English —
+ * it is never asked to write the lyrics back out (it won't reproduce song lyrics).
+ */
 export function claudePrompt(song, lines) {
+  const uniq = distinctLines(lines);
   return [
-    'Please translate these Hungarian song lyrics for a Hungarian learner.',
-    'Return ONLY the lines below, one output line per input line, in the same order.',
-    'Keep each Hungarian line exactly as given (including any [mm:ss.xx] timestamp), then add:',
-    ' | a natural, accurate English translation | three plausible but WRONG translations, each separated by " | "',
-    'Make the wrong ones tempting: wrong tense or person, a flipped negation, or a similar-looking Hungarian word mistaken for another — about the same length as the correct one.',
-    'Format of every line:  <Hungarian line> | <correct translation> | <wrong 1> | <wrong 2> | <wrong 3>',
-    'Put all the lines in ONE code block. No numbering, no blank lines, no commentary.',
+    'I am learning Hungarian and quiz myself on the meaning of lines from a song I listen to.',
+    'Below are its lines, numbered. For each number, give a natural English translation of that line,',
+    'plus three plausible but WRONG translations for a multiple-choice quiz (wrong tense or person, a',
+    'flipped negation, or a similar-looking Hungarian word mistaken for another — never a synonym of the',
+    'right one), about the same length as the right one.',
+    '',
+    'Answer with one line per number, in this exact format, and nothing else:',
+    '<number> | <translation> | <wrong 1> | <wrong 2> | <wrong 3>',
+    'Do not repeat the Hungarian text. Put all the answer lines in ONE code block.',
     '',
     `Song: ${song.artist || '?'} – ${song.title || '?'}`,
     '',
-    ...lines.map((l) => `${l.t != null ? `${msToTs(l.t)} ` : ''}${l.hu}`),
+    ...uniq.map((hu, i) => `${i + 1}. ${hu}`),
   ].join('\n');
+}
+
+/**
+ * Fills a song text with Claude's numbered answer ("3 | translation | wrong | wrong | wrong").
+ * Returns null if the answer has no numbered lines (then it's treated as a full pasted song text).
+ */
+export function applyNumberedAnswer(text, answer) {
+  const rows = new Map();
+  for (const raw of String(answer).split(/\r?\n/)) {
+    const m = /^\s*(\d+)\s*[.):]?\s*\|(.*)$/.exec(raw);
+    if (!m) continue;
+    const f = m[2].split('|').map((s) => s.trim());
+    if (f[0]) rows.set(Number(m[1]), { en: f[0], wrong: f.slice(1).filter(Boolean).slice(0, 3) });
+  }
+  if (!rows.size) return null;
+  const lines = parseSongText(text);
+  const num = new Map(distinctLines(lines).map((hu, i) => [norm(hu), i + 1]));
+  let filled = 0;
+  for (const l of lines) {
+    const r = rows.get(num.get(norm(l.hu)));
+    if (!r) continue;
+    l.en = r.en;
+    l.wrong = r.wrong;
+    filled++;
+  }
+  return { text: songToText(lines), filled, total: lines.length, answered: rows.size, expected: num.size };
 }

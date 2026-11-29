@@ -13,7 +13,7 @@ import V6 from '../data/vocab-6.js';
 import GRAMMAR from '../data/grammar.js';
 import { VERBS } from '../data/verbs.js';
 import SENTENCES from '../data/sentences.js';
-import { parseSentences, buildSentenceDeck, sentenceProgress, parseSongText, songToText, mergeTimestamps, tsToMs, msToTs, buildSongDeck, claudePrompt } from '../js/sections.js';
+import { parseSentences, buildSentenceDeck, sentenceProgress, parseSongText, songToText, mergeTimestamps, tsToMs, msToTs, buildSongDeck, claudePrompt, applyNumberedAnswer } from '../js/sections.js';
 import { parseTrackId } from '../js/spotify.js';
 
 // A made-up song for the parser and UI tests (no real lyrics in this repo).
@@ -337,7 +337,18 @@ if (!postp || !checkTyped('ház előtt', postp, deck).ok) err('article-less answ
   if (!handWritten.every((o) => first.line.wrong.includes(o.text))) err('song card: hand-written wrong translations should be used first');
   if (buildSongDeck([song], 'other').cards.length) err('song deck: filtering by another song should give nothing');
   const prompt = claudePrompt(song, lines);
-  if (!prompt.includes('[00:05.10] Ma este táncolni megyünk') || !prompt.trim().endsWith('Csak egy sor fordítás nélkül')) err('Claude prompt should list every line with its timestamp');
+  if (!prompt.includes('\n1. Ma este táncolni megyünk\n2. Hol vagy most, kedvesem?') || !prompt.trim().endsWith('5. Csak egy sor fordítás nélkül'))
+    err('Claude prompt should number each distinct line once (the chorus only once)');
+  if (prompt.includes('[00:') || prompt.includes('Tonight')) err('Claude prompt should contain neither timestamps nor existing translations');
+  // Claude answers with numbers only; the app maps them back onto every line (chorus included), keeping timestamps.
+  const bare = songToText(lines.map((l) => ({ ...l, en: '', wrong: [] })));
+  const ans = '```\n1 | Tonight we go dancing | a | b | c\n2. | Where are you now? | x | y | z\n5 | Just one line | p | q | r\n```';
+  const filled = applyNumberedAnswer(bare, ans);
+  const fl = filled ? parseSongText(filled.text) : [];
+  if (!filled || filled.filled !== 4 || filled.answered !== 3 || filled.expected !== 5) err(`applyNumberedAnswer counts wrong: ${JSON.stringify(filled && { ...filled, text: undefined })}`);
+  else if (fl[0].t !== 5100 || fl[2].en !== 'Tonight we go dancing' || fl[1].wrong.join() !== 'x,y,z' || fl[3].en !== '' || fl[5].en !== 'Just one line')
+    err(`applyNumberedAnswer filled the wrong lines: ${filled.text}`);
+  if (applyNumberedAnswer(bare, SONG_TEXT) !== null) err('a whole pasted song text is not a numbered answer');
   for (const [link, id] of [
     ['https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC?si=abc123', '4uLU6hMCjMI75M1A2tKUQC'],
     ['https://open.spotify.com/intl-de/track/4uLU6hMCjMI75M1A2tKUQC', '4uLU6hMCjMI75M1A2tKUQC'],

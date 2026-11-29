@@ -7,11 +7,11 @@ import { loadState, saveState, freshState, normalizeState, requestPersistence, b
 import { h, dayKey, fmtHours, fold, showEn, norm } from './util.js';
 import { checkTyped } from './check.js';
 import { initSpeech, speak, speechSupported, hasHungarianVoice } from './speech.js';
-import { buildSentenceDeck, sentenceProgress, buildSongDeck, parseSongText, songToText, mergeTimestamps, fetchLyrics, claudePrompt, newSongId } from './sections.js';
+import { buildSentenceDeck, sentenceProgress, buildSongDeck, parseSongText, songToText, mergeTimestamps, fetchLyrics, claudePrompt, applyNumberedAnswer, newSongId } from './sections.js';
 import * as spotify from './spotify.js';
 import { ICON } from './icons.js';
 
-const APP_VERSION = '1.4.0';
+const APP_VERSION = '1.4.1';
 
 const deck = buildDeck();
 if (deck.problems.length) console.warn('Deck problems:', deck.problems);
@@ -686,7 +686,15 @@ async function pasteAnswer() {
   try {
     const t = await navigator.clipboard.readText();
     if (!t.trim()) return toast('The clipboard is empty.');
-    setEditorText(mergeTimestamps(t.trim(), ui.songEdit.text));
+    const E = ui.songEdit;
+    const r = applyNumberedAnswer(E.text, t);
+    if (r) {
+      const gap = r.answered < r.expected ? ` Claude answered ${r.answered} of ${r.expected} lines — the rest stay untranslated.` : '';
+      setEditorText(r.text, `Filled in ${r.filled} of ${r.total} lines.${gap} Check them if you like, then Save.`);
+      return toast(gap ? 'Pasted, but some lines are missing.' : 'Pasted. Check the line counts, then Save.');
+    }
+    // Not a numbered answer: treat it as a whole song text (e.g. lyrics with translations written by hand).
+    setEditorText(mergeTimestamps(t.trim(), E.text));
     toast('Pasted. Check the line counts, then Save.');
   } catch (e) {
     toast('Long-press inside the box and choose Paste instead.');
