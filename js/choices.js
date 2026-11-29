@@ -263,10 +263,25 @@ function verbPool(card, deck) {
   return out.sort((a, b) => b.s - a.s).slice(0, 40);
 }
 
+function songPool(card, deck) {
+  const out = [];
+  const me = N(card.line.en);
+  for (const w of card.wrong) out.push({ text: w, lang: 'en', why: 'mistranslation', wrong: true, s: 9 });
+  for (const c of deck.cards) {
+    if (c === card || !c.line.en || N(c.line.en) === me) continue;
+    const a = card.line.en.length;
+    const b = c.line.en.length;
+    const s = (c.song === card.song ? 1.5 : 0) + 2 * (1 - Math.abs(a - b) / Math.max(a, b, 1));
+    out.push({ text: c.line.en, lang: 'en', gloss: c.line.hu, glossLang: 'hu', ref: c.id, s });
+  }
+  return out.sort((a, b) => b.s - a.s).slice(0, 40);
+}
+
 // ---------------------------------------------------------------- building the question
 
 function rightOption(card, rand) {
   const base = { correct: true, gloss: '', ref: null };
+  if (card.kind === 'song') return { ...base, text: card.line.en, lang: 'en' };
   if (card.kind === 'vocab') {
     return card.dir === 'hu2en' ? { ...base, text: shortEn(card.word.en), lang: 'en' } : { ...base, text: card.word.hu, lang: 'hu' };
   }
@@ -278,6 +293,7 @@ function rightOption(card, rand) {
 
 /** Texts that would also be correct, so they can never appear as wrong options. */
 function alsoCorrect(card) {
+  if (card.kind === 'song') return [card.line.en];
   if (card.kind === 'vocab') return card.dir === 'hu2en' ? [] : card.answers || [];
   if (card.item) return card.kind === 'conj' ? card.answers || [] : [card.item.cue];
   if (card.kind === 'conj') return card.answers || [];
@@ -306,10 +322,18 @@ function pickWrong(cands, n, rand, blocked) {
   return out;
 }
 
+let fallbackWords = [];
+/** The main word list, used as a last resort when a small song has too few lines for wrong options. */
+export function setFallbackWords(words) {
+  fallbackWords = words || [];
+}
+
 function fallback(deck, n, lang, rand, blocked) {
   const out = [];
+  const words = deck.words || fallbackWords;
+  if (!words.length) return out;
   for (let tries = 0; tries < 300 && out.length < n; tries++) {
-    const w = deck.words[Math.floor(rand() * deck.words.length)];
+    const w = words[Math.floor(rand() * words.length)];
     const text = lang === 'hu' ? w.hu : shortEn(w.en);
     const t = N(text);
     if (!t || blocked.has(t)) continue;
@@ -321,14 +345,34 @@ function fallback(deck, n, lang, rand, blocked) {
 
 const cache = new Map();
 
+/** Forget cached wrong-option pools (e.g. after a song is edited). */
+export function clearChoiceCache(prefix = '') {
+  for (const k of [...cache.keys()]) if (k.startsWith(prefix)) cache.delete(k);
+}
+
 /**
  * Four shuffled options for a card: [{ text, lang, correct, gloss?, why?, wrong?, ref? }].
  * `state.mix[cardId]` (texts you picked wrongly before) makes those options come back.
  */
 export function buildChoices(card, deck, state, rand = Math.random) {
+  if (card.kind === 'sentence') {
+    // Hand-written: one (sometimes two) acceptable sentences and broken ones to make four.
+    const rights = (card.right && card.right.length ? card.right : [{ text: card.a.text, gloss: '' }]).map((r) => ({
+      text: r.text,
+      lang: 'hu',
+      correct: true,
+      gloss: r.gloss || '',
+      ref: null,
+    }));
+    const wrong = card.wrong
+      .slice(0, 4 - rights.length)
+      .map((t) => ({ text: t, lang: 'hu', correct: false, wrong: true, why: 'not correct Hungarian', ref: null }));
+    return shuffle([...rights, ...wrong], rand);
+  }
   let pool = cache.get(card.id);
   if (!pool) {
-    pool = card.kind === 'vocab' ? vocabPool(card, deck) : card.item ? grammarPool(card, deck) : verbPool(card, deck);
+    pool =
+      card.kind === 'song' ? songPool(card, deck) : card.kind === 'vocab' ? vocabPool(card, deck) : card.item ? grammarPool(card, deck) : verbPool(card, deck);
     cache.set(card.id, pool);
   }
   const right = rightOption(card, rand);

@@ -1,5 +1,5 @@
 // Offline support. Bump VERSION whenever any file changes so phones pick up the update.
-const VERSION = '1.1.0';
+const VERSION = '1.3.0';
 const CACHE = `szokincs-${VERSION}`;
 const ASSETS = [
   './',
@@ -15,6 +15,9 @@ const ASSETS = [
   './js/check.js',
   './js/speech.js',
   './js/icons.js',
+  './js/sections.js',
+  './js/spotify.js',
+  './data/sentences.js',
   './data/vocab-1.js',
   './data/vocab-2.js',
   './data/vocab-3.js',

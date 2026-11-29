@@ -24,8 +24,23 @@
         const n = [0, 35, 52, 61, 0, 48, 70, 55, 40, 66, 58, 0, 45][i] || 0;
         days[k] = [n, Math.round(n * (0.6 + 0.02 * (i % 7))), Math.round(n / 6)];
       }
+      // A made-up song (no real lyrics in this repo).
+      const SONG = {
+        id: 'demo',
+        title: 'Próbadal',
+        artist: 'Teszt Elek',
+        spotify: p.get('spotify') === '0' ? '' : '4uLU6hMCjMI75M1A2tKUQC',
+        lines: [
+          { t: 5100, hu: 'Ma este táncolni megyünk', en: 'Tonight we are going dancing', wrong: ['Yesterday we went dancing', 'Tonight we are not going dancing', 'Tonight they are going dancing'] },
+          { t: 9800, hu: 'Hol vagy most, kedvesem?', en: 'Where are you now, my dear?', wrong: ['Where were you then, my dear?', 'Why are you here, my dear?', 'Where am I now, my dear?'] },
+          { t: 14000, hu: 'Nem félek semmitől, ha itt vagy velem', en: 'I am not afraid of anything if you are here with me', wrong: ['I am afraid of everything when you are not with me', 'You are not afraid of anything if I am here with you', 'I was not afraid of anything when you were here with me'] },
+          { t: 18500, hu: 'Lassan elfogy a nyár', en: 'Slowly the summer runs out', wrong: [] },
+        ],
+      };
+      const withSongs = ['song', 'library'].includes(step);
+      const retired = step === 'retired' ? { 'w:kutya|n': Date.now(), 'w:Köszönöm.|phr': Date.now() - 1000 } : {};
       localStorage.clear();
-      localStorage.setItem('szokincs:v1', JSON.stringify({ v: 1, cards: {}, log: [], days: step === 'stats' ? days : {}, mix: {}, settings }));
+      localStorage.setItem('szokincs:v1', JSON.stringify({ v: 1, cards: {}, log: [], days: step === 'stats' ? days : {}, mix: {}, retired, songs: withSongs ? [SONG] : [], settings }));
       const f = document.getElementById('f');
       const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
       f.src = '../index.html';
@@ -88,6 +103,61 @@
           await sleep(30);
         } else if (step === 'settings') {
           $$('.tab')[3].click();
+          await sleep(30);
+          if (p.get('scroll')) $('#' + p.get('scroll')).scrollIntoView();
+        } else if (step === 'sentence') {
+          $$('.sections button')[1].click();
+          await sleep(30);
+          for (let i = 0; i < Number(p.get('n') || 0); i++) {
+            $$('.option')[i % 4].click();
+            await sleep(3);
+            $('.actions .next').click();
+            await sleep(3);
+          }
+          if (p.get('answer')) $$('.option')[Number(p.get('answer'))].click();
+          if (p.get('two')) {
+            // Answer until a card with two right options comes up, then leave it on screen.
+            for (let i = 0; i < 80; i++) {
+              $$('.option')[Number(p.get('two')) % 4].click();
+              await sleep(3);
+              if ($$('.option.right').length === 2) break;
+              $('.actions .next').click();
+              await sleep(3);
+            }
+            $('.details').scrollIntoView();
+          }
+        } else if (step === 'song' || step === 'library' || step === 'editor') {
+          $$('.sections button')[2].click();
+          await sleep(30);
+          if (step === 'song' && p.get('answer')) $$('.option')[Number(p.get('answer'))].click();
+          if (step === 'library') {
+            $('.mode.manage').click();
+            await sleep(30);
+          }
+          if (step === 'editor') {
+            $('.songs .btn.primary').click();
+            await sleep(30);
+            const [artist, title] = d.querySelectorAll('.text-input');
+            for (const [el, v] of [
+              [artist, 'Teszt Elek'],
+              [title, 'Próbadal'],
+              [$('#song-text'), SONG.lines.map((l) => `[00:${String(Math.floor(l.t / 1000)).padStart(2, '0')}.${String((l.t % 1000) / 10).padStart(2, '0')}] ${l.hu}`).join('\n')],
+            ]) {
+              el.value = v;
+              el.dispatchEvent(new Event('input'));
+            }
+          }
+        } else if (step === 'retired') {
+          $$('.tab')[3].click();
+          await sleep(30);
+          const s = $('.settings .search');
+          if (p.get('q')) {
+            s.value = p.get('q');
+            s.dispatchEvent(new Event('input'));
+            await sleep(20);
+          }
+          const box = s.closest('.setting');
+          d.querySelector('.screen').scrollTop = box.offsetTop - 70 + Number(p.get('scroll') || 0);
         }
         await sleep(100);
         document.title = 'ready';

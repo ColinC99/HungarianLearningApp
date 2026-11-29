@@ -12,6 +12,21 @@ import V5 from '../data/vocab-5.js';
 import V6 from '../data/vocab-6.js';
 import GRAMMAR from '../data/grammar.js';
 import { VERBS } from '../data/verbs.js';
+import SENTENCES from '../data/sentences.js';
+import { parseSentences, buildSentenceDeck, sentenceProgress, parseSongText, songToText, mergeTimestamps, tsToMs, msToTs, buildSongDeck, claudePrompt } from '../js/sections.js';
+import { parseTrackId } from '../js/spotify.js';
+
+// A made-up song for the parser and UI tests (no real lyrics in this repo).
+const SONG_TEXT = [
+  '[ar: Teszt Elek]',
+  '[00:05.10] Ma este táncolni megyünk | Tonight we are going dancing | Yesterday we went dancing | Tonight we are not going dancing | Tonight they are going dancing',
+  '[00:09.80] Hol vagy most, kedvesem? | Where are you now, my dear? | Where were you then, my dear? | Why are you here, my dear? | Where am I now, my dear?',
+  '[00:14.00] Ma este táncolni megyünk | Tonight we are going dancing',
+  '[00:18.5] Nem félek semmitől | I am not afraid of anything',
+  'Időbélyeg nélkül | Without a timestamp',
+  '',
+  '[01:02.03] Csak egy sor fordítás nélkül',
+].join('\n');
 
 const out = { errors: [], warnings: [], info: {} };
 const err = (m) => out.errors.push(m);
@@ -191,6 +206,172 @@ if (!postp || !checkTyped('ház előtt', postp, deck).ok) err('article-less answ
   for (const c of pickN(sampleCards, 12)) out.info.choiceSamples.push(show(c));
 }
 
+// ---------------------------------------------------------------- sentences
+{
+  const items = parseSentences(SENTENCES);
+  const SENT_OK = /^[a-zA-ZáéíóöőúüűÁÉÍÓÖŐÚÜŰ0-9\s.,!?…'’\-–:;()"„”]+$/;
+  const seenHu = new Map();
+  const seenEn = new Map();
+  const perLevel = {};
+  let multiRight = 0;
+  let withAlts = 0;
+  for (const it of items) {
+    const where = `sentences line ${it.line}`;
+    perLevel[it.level] = (perLevel[it.level] || 0) + 1;
+    if (it.nf !== 4 && it.nf !== 5) err(`${where}: needs English | right | wrong / wrong… | why [| other orders] (has ${it.nf} fields)`);
+    if (!it.en || !it.hu || !it.note) err(`${where}: missing English, Hungarian or explanation`);
+    if (it.right.length < 1 || it.right.length > 2) err(`${where}: needs one or two right sentences, has ${it.right.length}`);
+    if (it.right.length + it.wrong.length !== 4) err(`${where}: right + wrong options should make 4, has ${it.right.length} + ${it.wrong.length}`);
+    if (it.right.length === 1 && it.right[0].gloss) err(`${where}: a single right sentence doesn't need a (gloss) — put it in the explanation`);
+    for (const r of it.right.slice(1)) if (!r.gloss) err(`${where}: an extra right sentence needs a (note) on what it stresses: ${r.text}`);
+    if (it.nf === 5 && !it.alts.length) err(`${where}: empty "other orders" field`);
+    multiRight += it.right.length > 1 ? 1 : 0;
+    withAlts += it.alts.length ? 1 : 0;
+    const shown = [...it.right.map((r) => r.text), ...it.wrong];
+    const all = [...shown, ...it.alts.map((a) => a.text)];
+    const texts = all.map(norm);
+    if (new Set(texts).size !== texts.length) err(`${where}: options repeat each other: ${all.join(' / ')}`);
+    for (const s of shown) if (/[()]/.test(s)) err(`${where}: brackets left inside "${s}" (a gloss on a wrong option?)`);
+    for (const s of all) {
+      if (!SENT_OK.test(s)) err(`${where}: odd characters in "${s}"`);
+      if (BAD_CHARS.test(s)) err(`${where}: õ/û instead of ő/ű in "${s}"`);
+      // Capitals and final punctuation must not give the right answer away.
+      if (!/^[A-ZÁÉÍÓÖŐÚÜŰ]/.test(s) || !/[.!?…]$/.test(s)) err(`${where}: "${s}" should start with a capital and end with . ! ? or …`);
+    }
+    const endsRight = it.hu.slice(-1);
+    if (shown.some((s) => s.slice(-1) !== endsRight)) err(`${where}: options end with different punctuation`);
+    const k = norm(it.hu);
+    if (seenHu.has(k)) err(`${where}: same Hungarian sentence as line ${seenHu.get(k)}`);
+    seenHu.set(k, it.line);
+    const e = norm(it.en);
+    if (seenEn.has(e)) err(`${where}: same English prompt as line ${seenEn.get(e)}`);
+    seenEn.set(e, it.line);
+  }
+  out.info.sentencesPerLevel = perLevel;
+  out.info.sentenceShapes = `${items.length} sentences · ${multiRight} with two right options · ${withAlts} with other valid orders`;
+  if (multiRight < 30) err(`sentences: only ${multiRight} have two right options`);
+  for (const L of [1, 2, 3, 4, 5]) if ((perLevel[L] || 0) < 12) err(`sentences: level ${L} has only ${perLevel[L] || 0} sentences`);
+
+  const sd = buildSentenceDeck();
+  let vocabLevel = 1;
+  sd.vocabOpen = () => vocabLevel;
+  const rand = mulberry32(5);
+  for (const c of sd.cards) {
+    const opts = buildChoices(c, sd, { mix: {} }, rand);
+    const nRight = opts.filter((o) => o.correct).length;
+    if (opts.length !== 4 || nRight !== c.right.length) err(`sentence ${c.id}: expected 4 options with ${c.right.length} right, got ${opts.length} with ${nRight}`);
+    if (!opts.some((o) => o.correct && o.text === c.a.text)) err(`sentence ${c.id}: the main right sentence is missing from the options`);
+    if (new Set(opts.map((o) => norm(o.text))).size !== 4) err(`sentence ${c.id}: duplicate options`);
+  }
+  out.info.sentenceSamples = [0, 17, 40, 63, 88, sd.cards.length - 1]
+    .map((i) => sd.cards[Math.min(i, sd.cards.length - 1)])
+    .map((c) => `${c.q.text}  ::  ${buildChoices(c, sd, { mix: {} }, rand).map((o) => (o.correct ? `*${o.text}*` : o.text)).join('  |  ')}`);
+
+  // Levels: start at 1; open the next when half the current is familiar, or with the vocabulary level.
+  const fam = { n: 3, c: 3, w: 0, s: 3, h: 72, d: 0.2, t: Date.now(), f: Date.now() };
+  const st = { cards: {} };
+  if (sentenceProgress(sd, st).open !== 1) err('sentences: a new learner should start at level 1');
+  const l1 = sd.cards.filter((c) => c.level === 1);
+  l1.slice(0, Math.ceil(l1.length / 2)).forEach((c) => (st.cards[c.id] = fam));
+  if (sentenceProgress(sd, st).open !== 2) err('sentences: knowing half of level 1 should open level 2');
+  vocabLevel = 4;
+  if (sentenceProgress(sd, { cards: {} }).open !== 4) err('sentences: vocabulary level 4 should open sentence level 4');
+  vocabLevel = 1;
+
+  // The picker in the Sentences section: no repeats in a row, new sentences only from open levels.
+  const S2 = { v: 1, cards: {}, log: [], days: {}, mix: {}, retired: {}, levelFloor: 1, settings: { intensity: 'challenging', mix: 'balanced', directions: 'both' } };
+  const ses = S.newSession('smart');
+  let now = Date.UTC(2026, 10, 1, 8);
+  let prev = null;
+  for (let i = 0; i < 120; i++) {
+    const open = sentenceProgress(sd, S2).open;
+    const p = S.choose(sd, S2, ses, now, rand);
+    if (!p) {
+      err('sentences: the picker returned nothing');
+      break;
+    }
+    if (prev && prev.id === p.card.id) err('sentences: same sentence twice in a row');
+    if (p.reason.type === 'new' && p.card.level > open) err(`sentences: new sentence from locked level ${p.card.level} (open ${open})`);
+    const g = rand() < 0.7 ? 1 : 0;
+    const old = S2.cards[p.card.id];
+    S2.cards[p.card.id] = S.gradeCard(old, g, now, p.card.prior, true);
+    S2.log.push([now, p.card.id, g, old ? 0 : 1]);
+    S.afterAnswer(ses, S2, p.card, g, rand, p.reason.type);
+    prev = p.card;
+    now += 9000;
+  }
+  out.info.sentenceSim = `${Object.keys(S2.cards).length} sentences met in 120 answers, open level ${sentenceProgress(sd, S2).open}`;
+}
+
+// ---------------------------------------------------------------- songs
+{
+  if (tsToMs('[01:02.03]') !== 62030 || tsToMs('[1:02]') !== 62000 || tsToMs('[00:18.5]') !== 18500) err('song timestamps parse wrongly');
+  if (msToTs(62030) !== '[01:02.03]') err(`msToTs(62030) gave ${msToTs(62030)}`);
+  const lines = parseSongText(SONG_TEXT);
+  if (lines.length !== 6) err(`parseSongText: expected 6 lines, got ${lines.length}`);
+  if (lines[0].t !== 5100 || lines[3].t !== 18500 || lines[4].t !== null) err('parseSongText: wrong timestamps');
+  if (lines[0].wrong.length !== 3 || lines[3].wrong.length !== 0 || lines[5].en !== '') err('parseSongText: wrong translations parsed wrongly');
+  if (JSON.stringify(parseSongText(songToText(lines))) !== JSON.stringify(lines)) err('songToText → parseSongText does not round-trip');
+  if (JSON.stringify(parseSongText('```\n' + songToText(lines) + '\n```')) !== JSON.stringify(lines)) err('parseSongText should ignore code fences around a pasted answer');
+  // An answer without timestamps gets them back from the lyrics that were in the box (chorus lines in order).
+  const noTimes = songToText(lines.map((l) => ({ ...l, t: null })));
+  const merged = parseSongText(mergeTimestamps(noTimes, songToText(lines)));
+  if (merged.map((l) => l.t).join() !== lines.map((l) => l.t).join()) err(`mergeTimestamps lost timestamps: ${merged.map((l) => l.t).join()}`);
+  if (mergeTimestamps(SONG_TEXT, '') !== SONG_TEXT) err('mergeTimestamps should leave a pasted answer alone when there is nothing to merge');
+  const song = { id: 's1', title: 'Próbadal', artist: 'Teszt Elek', spotify: '4uLU6hMCjMI75M1A2tKUQC', lines };
+  const sd = buildSongDeck([song]);
+  if (sd.cards.length !== 4) err(`song deck: expected 4 unique translated lines, got ${sd.cards.length}`);
+  const first = sd.cards[0];
+  if (!first.audio || first.audio.start !== 5100 || first.audio.end !== 9800) err(`song deck: line audio should run from its timestamp to the next line: ${JSON.stringify(first.audio)}`);
+  if (sd.cards.find((c) => c.line.t == null).audio) err('song deck: a line without a timestamp cannot be played');
+  const rand = mulberry32(3);
+  for (const c of sd.cards) {
+    for (let k = 0; k < 5; k++) {
+      const opts = buildChoices(c, sd, { mix: {} }, rand);
+      if (opts.length !== 4 || opts.filter((o) => o.correct).length !== 1) err(`song card ${c.id}: expected 4 options with one right`);
+      if (new Set(opts.map((o) => norm(o.text))).size !== 4) err(`song card ${c.id}: duplicate options`);
+      if (opts.some((o) => !o.correct && norm(o.text) === norm(c.line.en))) err(`song card ${c.id}: the right translation shown as wrong`);
+    }
+  }
+  const handWritten = buildChoices(first, sd, { mix: {} }, rand).filter((o) => !o.correct);
+  if (!handWritten.every((o) => first.line.wrong.includes(o.text))) err('song card: hand-written wrong translations should be used first');
+  if (buildSongDeck([song], 'other').cards.length) err('song deck: filtering by another song should give nothing');
+  const prompt = claudePrompt(song, lines);
+  if (!prompt.includes('[00:05.10] Ma este táncolni megyünk') || !prompt.trim().endsWith('Csak egy sor fordítás nélkül')) err('Claude prompt should list every line with its timestamp');
+  for (const [link, id] of [
+    ['https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC?si=abc123', '4uLU6hMCjMI75M1A2tKUQC'],
+    ['https://open.spotify.com/intl-de/track/4uLU6hMCjMI75M1A2tKUQC', '4uLU6hMCjMI75M1A2tKUQC'],
+    ['spotify:track:4uLU6hMCjMI75M1A2tKUQC', '4uLU6hMCjMI75M1A2tKUQC'],
+    ['https://open.spotify.com/album/4uLU6hMCjMI75M1A2tKUQC', ''],
+    ['', ''],
+  ])
+    if (parseTrackId(link) !== id) err(`parseTrackId("${link}") gave "${parseTrackId(link)}"`);
+}
+
+// ---------------------------------------------------------------- retired words
+{
+  const l1 = deck.wordIdsByLevel[1];
+  const retired = Object.fromEntries(l1.slice(0, Math.ceil(l1.length * 0.45)).map((id) => [id, 1]));
+  if (S.levelProgress(deck, {}, 1, retired).open !== 2) err('retired words should count as mastered when unlocking levels');
+  const now = Date.UTC(2026, 10, 1, 8);
+  const st = { v: 1, cards: {}, log: [], days: {}, mix: {}, retired, levelFloor: 1, settings: { intensity: 'challenging', mix: 'balanced', directions: 'both' } };
+  // Some retired words were already met and are due for review: they must still never come up.
+  for (const id of Object.keys(retired).slice(0, 40)) st.cards[`${id}>en`] = { n: 2, c: 1, w: 1, s: 0, h: 2, d: 0.6, t: now - 3 * S.DAY, f: now - 4 * S.DAY };
+  const rand = mulberry32(8);
+  const ses = S.newSession('smart');
+  let shown = 0;
+  for (let i = 0; i < 200; i++) {
+    const p = S.choose(deck, st, ses, now + i * 9000, rand);
+    if (!p) break;
+    if (p.card.word && retired[p.card.word.id]) shown++;
+    const old = st.cards[p.card.id];
+    st.cards[p.card.id] = S.gradeCard(old, 1, now + i * 9000, p.card.prior, true);
+    st.log.push([now + i * 9000, p.card.id, 1, old ? 0 : 1]);
+    S.afterAnswer(ses, st, p.card, 1, rand, p.reason.type);
+  }
+  if (shown) err(`retired words were shown ${shown}× in 200 cards`);
+}
+
 // ---------------------------------------------------------------- memory model unit checks
 {
   const now = Date.UTC(2026, 0, 1);
@@ -337,6 +518,7 @@ for (const s of sims) {
 
 // ---------------------------------------------------------------- UI smoke test (real app in an iframe)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const stored0 = (w) => JSON.parse(w.localStorage.getItem('szokincs:v1'));
 async function uiTest() {
   const frame = document.getElementById('app');
   const ui = { steps: [], pageErrors: [] };
@@ -408,8 +590,15 @@ async function uiTest() {
   await sleep(20);
   $$('.tab')[0].click();
   await sleep(30);
+  // Grammar mode, so typeable cards come up even though this random clicker gets most cards wrong
+  // (at ~25% accuracy the smart mix rightly holds back new material).
+  $$('.mode')[3].click();
+  await sleep(10);
   let typedOnce = false;
+  const typingKinds = {};
   for (let i = 0; i < 30; i++) {
+    const kindNow = $('.kind') ? $('.kind').textContent : '(none)';
+    typingKinds[kindNow] = (typingKinds[kindNow] || 0) + 1;
     const input = $('#answer-input');
     if (input) {
       input.value = 'xyz';
@@ -425,19 +614,162 @@ async function uiTest() {
     $('.actions .next').click();
     await sleep(3);
   }
-  if (!typedOnce) warn('UI: never got a typeable card in 30 tries');
+  if (!typedOnce) warn(`UI: never got a typeable card in 30 tries (answer mode: ${stored0(w).settings.answerMode}; cards: ${JSON.stringify(typingKinds)})`);
+  ui.steps.push(`typing mode cards: ${JSON.stringify(typingKinds)}`);
   for (const m of [1, 2, 3, 0]) {
     $$('.mode')[m].click();
     await sleep(10);
   }
   ui.steps.push(`modes ok, card: ${$('.q-text') ? $('.q-text').textContent : '(empty view)'}`);
+  const stored = () => JSON.parse(w.localStorage.getItem('szokincs:v1'));
+  let shownTwoRight = 0;
+  let shownAlts = 0;
+  const answerAndNext = async (i) => {
+    const opts = $$('.option');
+    if (opts.length !== 4) return false;
+    opts[i % 4].click();
+    await sleep(3);
+    const nRight = $$('.option.right').length;
+    if (nRight < 1 || nRight > 2) err(`UI: ${nRight} options marked right`);
+    if (nRight === 2) {
+      shownTwoRight++;
+      if ($$('.opt-gloss.is-right').length !== 2) err('UI: with two right options, both should be labelled');
+    }
+    if ($('.alts')) shownAlts++;
+    $('.actions .next').click();
+    await sleep(3);
+    return true;
+  };
+
+  // Sentences section
+  $$('.sections button')[1].click();
+  await sleep(20);
+  const sentKind = $('.kind') ? $('.kind').textContent : '';
+  if (!/Which Hungarian works/.test(sentKind)) err(`UI: the Sentences section showed "${sentKind}"`);
+  for (let i = 0; i < 40; i++) if (!(await answerAndNext(i))) err(`UI: sentence card ${i} did not have 4 options`);
+  if (!shownAlts) err('UI: 40 sentence cards and none showed other valid orders');
+  ui.steps.push(`sentences ok · ${shownTwoRight} with two right, ${shownAlts} with other orders in 40 · ${$('.section-info') ? $('.section-info').textContent : '(no info line)'}`);
+
+  // Songs section: empty library → add a song by pasting lines → practise it
+  $$('.sections button')[2].click();
+  await sleep(20);
+  if (!$('.songs')) err('UI: the Songs section without songs should show the library');
+  else {
+    $('.songs .btn.primary').click();
+    await sleep(20);
+    const ed = $('.song-editor');
+    if (!ed) err('UI: “+ Add a song” should open the editor');
+    else {
+      const [artist, title, link] = ed.querySelectorAll('.text-input');
+      const type = (el, v) => {
+        el.value = v;
+        el.dispatchEvent(new w.Event('input'));
+      };
+      type(artist, 'Teszt Elek');
+      type(title, 'Próbadal');
+      type($('#song-text'), SONG_TEXT);
+      type(link, 'https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC?si=x');
+      const status = $('#song-status').textContent;
+      if (!/6 lines · 5 translated/.test(status)) err(`UI: song editor status says "${status}"`);
+      [...ed.querySelectorAll('button')].find((b) => b.textContent === 'Save').click();
+      await sleep(20);
+      if ($$('.song-row').length !== 1) err('UI: the saved song should be listed');
+      else {
+        $('.song-row .btn').click(); // Practise
+        await sleep(20);
+        const k = $('.kind') ? $('.kind').textContent : '';
+        if (!/Teszt Elek – Próbadal/.test(k)) err(`UI: song practice showed "${k}"`);
+        if (!$('.q-actions a')) err('UI: a song with a Spotify link should offer “Open in Spotify”');
+        for (let i = 0; i < 6; i++) if (!(await answerAndNext(i))) err(`UI: song card ${i} did not have 4 options`);
+        ui.steps.push(`songs ok · ${stored().songs.length} song saved · ${Object.keys(stored().cards).filter((id) => id.startsWith('song:')).length} lines practised`);
+      }
+    }
+  }
+
+  // Retire a word from its answer screen, restore it in Settings, retire one by searching
+  $$('.sections button')[0].click();
+  await sleep(20);
+  let retiredId = null;
+  for (let i = 0; i < 30 && !retiredId; i++) {
+    const input = $('#answer-input');
+    if (input) {
+      input.value = 'xyz';
+      input.dispatchEvent(new w.Event('input'));
+      $('.type-row .btn').click();
+    } else $$('.option')[0].click();
+    await sleep(3);
+    const r = $('.retire');
+    if (r) {
+      r.click();
+      await sleep(10);
+      retiredId = Object.keys(stored().retired)[0] || 'none';
+    } else {
+      $('.actions .next').click();
+      await sleep(3);
+    }
+  }
+  if (!retiredId || retiredId === 'none') err('UI: “Stop practising this word” did not retire the word');
+  $$('.tab')[3].click();
+  await sleep(30);
+  const restore = $$('#retired-lists .rrow .btn');
+  if (restore.length !== 1) err(`UI: Settings should list 1 retired word, found ${restore.length}`);
+  else {
+    restore[0].click();
+    await sleep(10);
+    if (Object.keys(stored().retired).length) err('UI: Restore should bring the word back');
+  }
+  const rs = $('.settings .search');
+  rs.value = 'kutya';
+  rs.dispatchEvent(new w.Event('input'));
+  await sleep(10);
+  const hit = $('#retired-lists .rrow .btn');
+  if (!hit) err('UI: searching “kutya” under Retired words found nothing');
+  else {
+    hit.click();
+    await sleep(10);
+    if (Object.keys(stored().retired).length !== 1) err('UI: retiring from the search did not work');
+  }
+  if (!$$('.set-title').some((x) => /Spotify/.test(x.textContent))) err('UI: Settings should have a Spotify section');
+  $$('.tab')[2].click();
+  await sleep(30);
+  $$('.seg-ctl button')[0].click();
+  await sleep(20);
+  const chip = $$('.fchip').find((b) => b.textContent === 'Retired');
+  if (!chip) err('UI: Words should have a “Retired” filter');
+  else {
+    chip.click();
+    await sleep(20);
+    if ($$('.wrow').length !== 1) err(`UI: the Retired filter should show 1 word, shows ${$$('.wrow').length}`);
+  }
+  ui.steps.push(`retire ok · retired now: ${Object.keys(stored().retired).join(', ')}`);
+  $$('.tab')[0].click();
+  await sleep(30);
+
   const saved = JSON.parse(w.localStorage.getItem('szokincs:v1'));
   ui.steps.push(`saved state: ${Object.keys(saved.cards).length} cards met, ${saved.log.length} log entries, ${Object.keys(saved.mix).length} cards with remembered mix-ups`);
   if (ui.pageErrors.length) ui.pageErrors.forEach((e) => err(`UI page error: ${e}`));
   // Offline support: the service worker must install and cache every asset it lists.
   try {
-    const reg = await Promise.race([w.navigator.serviceWorker.ready, sleep(8000).then(() => null)]);
-    if (!reg) err('service worker never became ready');
+    // Headless Chrome fast-forwards timers, but the worker downloads its files in real time,
+    // so wait with real network round trips instead of a timeout.
+    let reg = null;
+    for (let i = 0; i < 300 && !reg; i++) {
+      const r = await w.navigator.serviceWorker.getRegistration();
+      if (r && r.active && r.active.state === 'activated') reg = r;
+      else await fetch(`../manifest.webmanifest?wait=${i}`, { cache: 'no-store' }).catch(() => {});
+    }
+    if (!reg) {
+      const r = await w.navigator.serviceWorker.getRegistration();
+      const sw = r && (r.installing || r.waiting || r.active);
+      let cacheOk = 'yes';
+      try {
+        await (await w.caches.open('probe')).put('/probe', new w.Response('x'));
+        await w.caches.delete('probe');
+      } catch (e) {
+        cacheOk = `no (${e.name}: ${e.message})`;
+      }
+      err(`service worker never became ready (registration: ${r ? 'yes' : 'none'}, worker state: ${sw ? sw.state : 'none'}, cache storage works: ${cacheOk})`);
+    }
     else {
       const swText = await (await fetch('../sw.js')).text();
       const listed = (swText.match(/'\.\/[^']*'/g) || []).length;

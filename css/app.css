@@ -437,6 +437,36 @@ button {
   font-size: 14px;
   text-align: left;
 }
+.alts {
+  margin-top: 10px;
+  border: 1px dashed var(--line);
+  border-radius: 14px;
+  padding: 9px 13px;
+  text-align: left;
+}
+.alts-head {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.alt {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+}
+.alt-hu {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.alt-hu .speak {
+  vertical-align: middle;
+}
+.alt-gloss {
+  font-size: 13.5px;
+  color: var(--muted);
+}
 .a-looks {
   margin-top: 10px;
   font-size: 14px;
@@ -668,6 +698,9 @@ button {
 }
 .opt-gloss.is-wrong {
   color: var(--red);
+}
+.opt-gloss.is-right {
+  color: var(--green-strong);
 }
 .option.right {
   border-color: var(--green);
@@ -1252,6 +1285,192 @@ h2 {
 }
 .btn-row .btn {
   flex: 1;
+}
+.setting .type-row {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+.setting .type-row .btn {
+  min-height: 46px;
+}
+.uri {
+  font: 12px/1.4 ui-monospace, Menlo, Consolas, monospace;
+  background: var(--surface-2);
+  color: var(--text);
+  border-radius: 6px;
+  padding: 1px 5px;
+  overflow-wrap: anywhere;
+}
+.steps {
+  margin: 8px 0 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+/* ---------- retired words ---------- */
+.rlist {
+  list-style: none;
+  margin: 0 0 6px;
+  padding: 0;
+}
+.rrow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 0;
+  border-top: 1px solid var(--line);
+}
+.rrow:first-child {
+  border-top: 0;
+}
+.rrow .btn.ghost.small {
+  margin-top: 0;
+  flex: none;
+}
+.dot.retired {
+  background: transparent;
+  border: 2px solid var(--muted);
+  opacity: 0.6;
+}
+.wdetail .btn-row {
+  margin-top: 2px;
+}
+.wdetail .btn-row .btn.ghost.small {
+  margin-top: 0;
+}
+
+/* ---------- sections: Cards / Sentences / Songs ---------- */
+.seg-ctl.sections {
+  flex: none;
+}
+.section-info {
+  font-size: 13px;
+  color: var(--muted);
+  padding: 0 2px;
+}
+.mode.manage {
+  border-style: dashed;
+  color: var(--text);
+}
+.q-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+.q-actions .btn.ghost.small {
+  margin-top: 2px;
+  color: var(--text);
+  text-decoration: none;
+}
+.q-text.xlong {
+  font-size: clamp(19px, 5.4vw, 24px);
+  line-height: 1.25;
+}
+.retire {
+  margin-top: 8px;
+}
+
+/* ---------- songs ---------- */
+.songs,
+.song-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.songs-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.songs h2,
+.song-editor h2 {
+  margin: 4px 0 0;
+  font-size: 20px;
+}
+.songs .fine,
+.song-editor .fine {
+  margin: 0;
+}
+.songs-head .btn.ghost.small {
+  margin-top: 0;
+}
+.song-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.song-row {
+  background: var(--surface);
+  border-radius: 14px;
+  padding: 12px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.song-main {
+  flex: 1;
+  min-width: 0;
+}
+.song-main .fine {
+  margin-top: 4px;
+}
+.song-btns {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.song-btns .btn.ghost.small {
+  margin-top: 0;
+  min-width: 88px;
+}
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.field > span {
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--muted);
+}
+.text-input,
+.lyrics {
+  width: 100%;
+  min-width: 0;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--text);
+  outline: none;
+}
+.text-input {
+  height: 46px;
+  padding: 0 14px;
+  font-size: 16px;
+}
+.lyrics {
+  min-height: 240px;
+  padding: 10px 12px;
+  font: 13px/1.5 ui-monospace, Menlo, Consolas, monospace;
+  resize: vertical;
+}
+.text-input:focus,
+.lyrics:focus {
+  border-color: var(--green);
+}
+.song-editor .btn-row {
+  margin-top: 0;
+}
+.song-editor .steps {
+  margin: 0;
 }
 
 /* ---------- toast ---------- */

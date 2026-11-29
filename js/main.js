@@ -2,21 +2,30 @@
 
 import { buildDeck, POS_LABEL } from './deck.js';
 import * as S from './scheduler.js';
-import { buildChoices } from './choices.js';
+import { buildChoices, clearChoiceCache, setFallbackWords } from './choices.js';
 import { loadState, saveState, freshState, normalizeState, requestPersistence, backupBlob } from './store.js';
 import { h, dayKey, fmtHours, fold, showEn } from './util.js';
 import { checkTyped } from './check.js';
 import { initSpeech, speak, speechSupported, hasHungarianVoice } from './speech.js';
+import { buildSentenceDeck, sentenceProgress, buildSongDeck, parseSongText, songToText, mergeTimestamps, fetchLyrics, claudePrompt, newSongId } from './sections.js';
+import * as spotify from './spotify.js';
 import { ICON } from './icons.js';
 
-const APP_VERSION = '1.1.0';
+const APP_VERSION = '1.3.0';
 
 const deck = buildDeck();
 if (deck.problems.length) console.warn('Deck problems:', deck.problems);
+setFallbackWords(deck.words);
 
 let state = loadState();
-let ses = S.newSession('smart');
 let persistAsked = false;
+
+// Three study sections, each with its own cards and session (cooldowns, "try again" queue…).
+const vocabOpen = (st) => S.levelProgress(deck, st.cards, st.levelFloor, st.retired).open;
+const sentDeck = buildSentenceDeck();
+sentDeck.vocabOpen = vocabOpen;
+let songDeck = buildSongDeck(state.songs);
+const sessions = { cards: S.newSession('smart'), sentences: S.newSession('smart'), songs: S.newSession('smart') };
 
 const root = document.getElementById('app');
 const toastEl = h('div', { class: 'toast', role: 'status', 'aria-live': 'polite' });
@@ -35,8 +44,27 @@ const MODES = [
   ['grammar', 'Grammar'],
 ];
 
+const SECTIONS = [
+  ['cards', 'Cards'],
+  ['sentences', 'Sentences'],
+  ['songs', 'Songs'],
+];
+
+function savedSection() {
+  try {
+    const s = localStorage.getItem('szokincs:section');
+    return SECTIONS.some(([k]) => k === s) ? s : 'cards';
+  } catch (e) {
+    return 'cards';
+  }
+}
+
 const ui = {
   tab: tabFromHash(),
+  section: savedSection(), // cards | sentences | songs
+  songView: 'practice', // practice | library | edit
+  songFilter: null, // practise one song only
+  songEdit: null, // the song being edited
   pick: null, // { card, reason }
   options: [], // multiple-choice options for the current card
   choice: -1, // index of the option you tapped
@@ -47,6 +75,7 @@ const ui = {
   undo: null, // snapshot of the last answer (for Undo, "Too easy" and "I guessed")
   enter: true,
   words: { q: '', filter: 'all', view: 'words', limit: 80, open: null, openSkill: null },
+  retireQ: '', // Settings → Retired words search
 };
 
 // ---------------------------------------------------------------- helpers
@@ -103,15 +132,34 @@ function focusInput() {
 
 // ---------------------------------------------------------------- study logic
 
+const ses = () => sessions[ui.section];
+
+/** The cards the current section draws from. */
+function activeDeck() {
+  if (ui.section === 'sentences') return sentDeck;
+  if (ui.section === 'songs') return ui.songFilter ? buildSongDeck(state.songs, ui.songFilter) : songDeck;
+  return deck;
+}
+
+/** Where a card's wrong options come from. */
+const choiceDeck = (card) => (card.kind === 'song' ? songDeck : card.kind === 'sentence' ? sentDeck : deck);
+
+function rebuildSongs() {
+  songDeck = buildSongDeck(state.songs);
+  clearChoiceCache('song:');
+  sessions.songs = S.newSession('smart');
+  if (ui.section === 'songs') ui.pick = null;
+}
+
 function nextCard() {
-  ui.pick = S.choose(deck, state, ses, Date.now());
+  ui.pick = S.choose(activeDeck(), state, ses(), Date.now());
   ui.answered = false;
   ui.choice = -1;
   ui.lastGrade = 0;
   ui.typed = '';
   ui.result = null;
   ui.enter = true;
-  ui.options = ui.pick && !isTyping(ui.pick.card) ? buildChoices(ui.pick.card, deck, state) : [];
+  ui.options = ui.pick && !isTyping(ui.pick.card) ? buildChoices(ui.pick.card, choiceDeck(ui.pick.card), state) : [];
   if (ui.pick && ui.pick.card.q.lang === 'hu') autoSpeak(ui.pick.card.q.text);
 }
 
@@ -119,10 +167,11 @@ function snapshot(card) {
   const dk = dayKey();
   return {
     pick: ui.pick,
+    section: ui.section,
     prev: state.cards[card.id] ? { ...state.cards[card.id] } : null,
     day: state.days[dk] ? [...state.days[dk]] : null,
     dk,
-    ses: structuredClone(ses),
+    ses: structuredClone(ses()),
     mix: state.mix[card.id] ? { ...state.mix[card.id] } : null,
   };
 }
@@ -137,7 +186,7 @@ function restore(u) {
   if (last && last[1] === id) state.log.pop();
   if (u.mix) state.mix[id] = u.mix;
   else delete state.mix[id];
-  ses = structuredClone(u.ses);
+  sessions[u.section] = structuredClone(u.ses);
 }
 
 function apply(card, g, wrongOption) {
@@ -151,8 +200,8 @@ function apply(card, g, wrongOption) {
   if (g > 0) day[1]++;
   if (!prev) day[2]++;
   state.days[dk] = day;
-  S.afterAnswer(ses, state, card, g, Math.random, ui.pick && ui.pick.reason ? ui.pick.reason.type : '');
-  if (wrongOption) S.noteMixUp(ses, state, card, wrongOption);
+  S.afterAnswer(ses(), state, card, g, Math.random, ui.pick && ui.pick.reason ? ui.pick.reason.type : '');
+  if (wrongOption) S.noteMixUp(ses(), state, card, wrongOption);
   ui.lastGrade = g;
   if (!saveState(state)) toast('Could not save progress — is storage full?');
   return day;
@@ -161,14 +210,14 @@ function apply(card, g, wrongOption) {
 /** Grade the current card right away (so nothing is lost if the app closes). */
 function record(g, wrongOption) {
   const card = ui.pick.card;
-  const before = S.levelProgress(deck, state.cards, state.levelFloor).open;
+  const before = vocabOpen(state);
   ui.undo = snapshot(card);
   const day = apply(card, g, wrongOption);
   if (!persistAsked) {
     persistAsked = true;
     requestPersistence();
   }
-  const after = S.levelProgress(deck, state.cards, state.levelFloor).open;
+  const after = vocabOpen(state);
   const L = S.LEVELS.find((x) => x.level === after);
   if (after > before && L) toast(`Level ${after} · ${L.name} unlocked — harder words are on the way!`);
   else if (day[0] === Number(state.settings.goal)) toast(`Daily goal reached: ${day[0]} cards! Keep going if you like.`);
@@ -219,7 +268,8 @@ function undo() {
   ui.result = null;
   ui.typed = '';
   ui.enter = false;
-  ui.options = isTyping(u.pick.card) ? [] : buildChoices(u.pick.card, deck, state);
+  ui.section = u.section;
+  ui.options = isTyping(u.pick.card) ? [] : buildChoices(u.pick.card, choiceDeck(u.pick.card), state);
   ui.undo = null;
   render();
   focusInput();
@@ -245,12 +295,47 @@ function giveUp() {
 }
 
 function setMode(k) {
-  if (ses.mode === k) return;
-  ses = S.newSession(k);
+  if (sessions.cards.mode === k) return;
+  sessions.cards = S.newSession(k);
   ui.undo = null;
   nextCard();
   render();
   focusInput();
+}
+
+function setSection(k) {
+  if (ui.section === k) return;
+  ui.section = k;
+  ui.pick = null;
+  ui.undo = null;
+  ui.songView = 'practice';
+  try {
+    localStorage.setItem('szokincs:section', k);
+  } catch (e) {
+    /* ignore */
+  }
+  render();
+  focusInput();
+}
+
+// ---------------------------------------------------------------- retired words
+
+function retireWord(id, on = true) {
+  state.retired = state.retired || {};
+  if (on) state.retired[id] = Date.now();
+  else delete state.retired[id];
+  saveState(state);
+  // Don't leave an unanswered card of a word you just retired on the study screen.
+  if (on && !ui.answered && ui.pick && ui.pick.card.word && ui.pick.card.word.id === id) ui.pick = null;
+}
+
+/** "Stop practising this word" from the answer screen. */
+function retireCurrent() {
+  const w = ui.pick && ui.pick.card.word;
+  if (!w) return;
+  retireWord(w.id);
+  toast(`“${w.hu}” retired — restore it any time in Settings → Retired words.`, { label: 'Undo', fn: () => (retireWord(w.id, false), render()) });
+  next();
 }
 
 function insertChar(input, ch) {
@@ -282,9 +367,22 @@ function reasonPill(reason) {
   return h('span', { class: `pill ${cls}` }, text);
 }
 
+function sectionBar() {
+  return h(
+    'div',
+    { class: 'seg-ctl sections' },
+    SECTIONS.map(([k, label]) => h('button', { class: ui.section === k ? 'on' : '', onClick: () => setSection(k), 'aria-pressed': String(ui.section === k) }, label)),
+  );
+}
+
 function studyView() {
+  const wrap = h('section', { class: 'study' }, sectionBar());
+  if (ui.section === 'songs' && (ui.songView !== 'practice' || !state.songs.length)) {
+    wrap.append(songAdmin());
+    return wrap;
+  }
   if (!ui.pick) nextCard();
-  const wrap = h('section', { class: 'study' }, modeBar());
+  wrap.append(ui.section === 'cards' ? modeBar() : ui.section === 'songs' ? songBar() : sentenceBar());
   if (!ui.pick) {
     wrap.append(emptyView());
     return wrap;
@@ -299,19 +397,305 @@ function studyView() {
 }
 
 function modeBar() {
+  const mode = sessions.cards.mode;
   return h(
     'div',
     { class: 'modes' },
-    MODES.map(([k, label]) => h('button', { class: `mode ${ses.mode === k ? 'on' : ''}`, onClick: () => setMode(k), 'aria-pressed': String(ses.mode === k) }, label)),
+    MODES.map(([k, label]) => h('button', { class: `mode ${mode === k ? 'on' : ''}`, onClick: () => setMode(k), 'aria-pressed': String(mode === k) }, label)),
+  );
+}
+
+function sentenceBar() {
+  const { levels, open } = sentenceProgress(sentDeck, state);
+  const avail = levels.filter((l) => l.level <= open);
+  const met = avail.reduce((a, l) => a + l.met, 0);
+  const total = avail.reduce((a, l) => a + l.total, 0);
+  return h('div', { class: 'section-info' }, `Pick a correct Hungarian sentence (sometimes two are) · ${open > 1 ? `levels 1–${open}` : 'level 1'} · ${met}/${total} met`);
+}
+
+function songBar() {
+  const chip = (id, label) =>
+    h(
+      'button',
+      {
+        class: `mode ${ui.songFilter === id ? 'on' : ''}`,
+        onClick: () => {
+          ui.songFilter = id;
+          sessions.songs = S.newSession('smart');
+          ui.pick = null;
+          render();
+        },
+      },
+      label,
+    );
+  return h(
+    'div',
+    { class: 'modes' },
+    chip(null, 'All songs'),
+    state.songs.map((s) => chip(s.id, s.title || 'Untitled')),
+    h(
+      'button',
+      {
+        class: 'mode manage',
+        onClick: () => {
+          ui.songView = 'library';
+          render();
+        },
+      },
+      'Manage songs',
+    ),
   );
 }
 
 function emptyView() {
-  const msg =
-    ses.mode === 'mistakes'
-      ? ['No mistakes to drill yet.', 'Switch to Smart mix and go make some — that’s how this works.']
-      : ['Nothing to show right now.', 'New material unlocks as you master what you’ve met. Try Smart mix or check Progress → Levels.'];
+  let msg;
+  if (ui.section === 'songs') msg = ['No translated lines yet.', 'Open “Manage songs”, then add English translations to a song’s lines.'];
+  else if (ui.section === 'sentences') msg = ['You’ve met every open sentence.', 'More open up as these become familiar and as your word levels grow. Your reviews will come back here.'];
+  else if (sessions.cards.mode === 'mistakes') msg = ['No mistakes to drill yet.', 'Switch to Smart mix and go make some — that’s how this works.'];
+  else msg = ['Nothing to show right now.', 'New material unlocks as you master what you’ve met. Try Smart mix or check Progress → Levels.'];
   return h('div', { class: 'empty card' }, h('h2', {}, msg[0]), h('p', {}, msg[1]));
+}
+
+// ---------------------------------------------------------------- songs: library and editor
+
+function songAdmin() {
+  return ui.songView === 'edit' && ui.songEdit ? songEditor() : songLibrary();
+}
+
+function practiseSong(id) {
+  ui.songFilter = id;
+  sessions.songs = S.newSession('smart');
+  ui.songView = 'practice';
+  ui.pick = null;
+  render();
+}
+
+function songLibrary() {
+  const list = state.songs;
+  return h(
+    'div',
+    { class: 'songs' },
+    h(
+      'div',
+      { class: 'songs-head' },
+      h('h2', {}, 'Your songs'),
+      songDeck.cards.length ? h('button', { class: 'btn ghost small', onClick: () => practiseSong(null) }, 'Practise all →') : null,
+    ),
+    list.length
+      ? null
+      : h(
+          'p',
+          { class: 'fine' },
+          'Add songs you love and practise understanding their lines: each line comes with four English translations, one of them right. Lyrics are looked up and kept on this phone only.',
+        ),
+    h(
+      'ul',
+      { class: 'song-list' },
+      list.map((s) => {
+        const translated = s.lines.filter((l) => l.en).length;
+        const met = songDeck.cards.filter((c) => c.song.id === s.id && state.cards[c.id]).length;
+        const playable = s.spotify && s.lines.some((l) => l.t != null);
+        return h(
+          'li',
+          { class: 'song-row' },
+          h(
+            'div',
+            { class: 'song-main' },
+            h('b', {}, s.title || 'Untitled'),
+            h('div', { class: 'muted' }, s.artist || ''),
+            h('div', { class: 'fine' }, `${translated}/${s.lines.length} lines translated · ${met} practised${playable ? ' · ▶ Spotify' : ''}`),
+          ),
+          h(
+            'div',
+            { class: 'song-btns' },
+            translated ? h('button', { class: 'btn ghost small', onClick: () => practiseSong(s.id) }, 'Practise') : null,
+            h('button', { class: 'btn ghost small', onClick: () => openEditor(s) }, 'Edit'),
+          ),
+        );
+      }),
+    ),
+    h('button', { class: 'btn primary big', onClick: () => openEditor(null) }, '+ Add a song'),
+  );
+}
+
+function openEditor(song) {
+  ui.songEdit = song
+    ? { id: song.id, title: song.title, artist: song.artist, link: song.spotify ? spotify.trackUrl(song.spotify) : '', text: songToText(song.lines) }
+    : { id: null, title: '', artist: '', link: '', text: '' };
+  ui.songView = 'edit';
+  render();
+}
+
+function songStatus(text) {
+  const lines = parseSongText(text);
+  if (!lines.length) return 'No lines yet.';
+  const tr = lines.filter((l) => l.en).length;
+  const wrong = lines.filter((l) => l.wrong.length >= 3).length;
+  const timed = lines.filter((l) => l.t != null).length;
+  return `${lines.length} lines · ${tr} translated · ${wrong} with wrong translations · ${timed} with timestamps`;
+}
+
+function setEditorText(text, status) {
+  ui.songEdit.text = text;
+  const ta = document.getElementById('song-text');
+  if (ta) ta.value = text;
+  const st = document.getElementById('song-status');
+  if (st) st.textContent = status || songStatus(text);
+}
+
+async function findLyrics() {
+  const E = ui.songEdit;
+  if (!E.artist.trim() || !E.title.trim()) return toast('Enter the artist and the song title first.');
+  setEditorText(E.text, 'Searching for the lyrics…');
+  try {
+    const res = await fetchLyrics(E.artist, E.title);
+    if (!res || !res.lines.length) return setEditorText(E.text, 'No lyrics found — check the spelling, or paste them in yourself.');
+    if (E.text.trim() && !confirm('Replace what’s in the box with the lyrics found online?')) return setEditorText(E.text);
+    setEditorText(songToText(res.lines), `Found ${res.lines.length} lines${res.synced ? ' with timestamps' : ''}. Next: tap “Copy for Claude”.`);
+  } catch (e) {
+    setEditorText(E.text, 'Couldn’t reach the lyrics service — are you online?');
+  }
+}
+
+async function copyPrompt() {
+  const E = ui.songEdit;
+  const lines = parseSongText(E.text);
+  if (!lines.length) return toast('Add the lyrics first.');
+  try {
+    await navigator.clipboard.writeText(claudePrompt(E, lines));
+    toast('Prompt copied. Paste it into Claude, copy its answer, then tap “Paste answer”.');
+  } catch (e) {
+    toast('Couldn’t copy automatically — try again.');
+  }
+}
+
+async function pasteAnswer() {
+  try {
+    const t = await navigator.clipboard.readText();
+    if (!t.trim()) return toast('The clipboard is empty.');
+    setEditorText(mergeTimestamps(t.trim(), ui.songEdit.text));
+    toast('Pasted. Check the line counts, then Save.');
+  } catch (e) {
+    toast('Long-press inside the box and choose Paste instead.');
+  }
+}
+
+function saveSong() {
+  const E = ui.songEdit;
+  const lines = parseSongText(E.text);
+  if (!E.title.trim()) return toast('Give the song a title.');
+  if (!lines.length) return toast('Add the lyrics first.');
+  const track = spotify.parseTrackId(E.link);
+  if (E.link.trim() && !track) return toast('That isn’t a Spotify song link. In Spotify: ⋯ → Share → Copy link (it contains /track/).');
+  const song = { id: E.id || newSongId(), title: E.title.trim(), artist: E.artist.trim(), spotify: track, lines };
+  const i = state.songs.findIndex((s) => s.id === song.id);
+  if (i >= 0) state.songs[i] = song;
+  else state.songs.push(song);
+  saveState(state);
+  rebuildSongs();
+  ui.songView = 'library';
+  ui.songEdit = null;
+  render();
+  const tr = lines.filter((l) => l.en).length;
+  toast(tr ? `Saved — ${tr} lines ready to practise.` : 'Saved. Add translations to practise it.');
+}
+
+function deleteSong() {
+  const E = ui.songEdit;
+  if (!E.id || !confirm('Delete this song and its practice history?')) return;
+  state.songs = state.songs.filter((s) => s.id !== E.id);
+  for (const id of Object.keys(state.cards)) if (id.startsWith(`song:${E.id}:`)) delete state.cards[id];
+  if (ui.songFilter === E.id) ui.songFilter = null;
+  saveState(state);
+  rebuildSongs();
+  ui.songView = 'library';
+  ui.songEdit = null;
+  render();
+}
+
+function songEditor() {
+  const E = ui.songEdit;
+  const field = (key, label, placeholder) =>
+    h('label', { class: 'field' }, h('span', {}, label), h('input', { class: 'text-input', value: E[key], placeholder, onInput: (e) => (E[key] = e.target.value) }));
+  const ta = h('textarea', {
+    class: 'lyrics',
+    id: 'song-text',
+    rows: '12',
+    spellcheck: 'false',
+    lang: 'hu',
+    placeholder: '[00:12.34] Hungarian line | English translation | wrong | wrong | wrong',
+    value: E.text,
+    onInput: (e) => {
+      E.text = e.target.value;
+      const st = document.getElementById('song-status');
+      if (st) st.textContent = songStatus(E.text);
+    },
+  });
+  return h(
+    'div',
+    { class: 'song-editor' },
+    h('h2', {}, E.id ? 'Edit song' : 'Add a song'),
+    field('artist', 'Artist', 'e.g. Halott Pénz'),
+    field('title', 'Song title', ''),
+    h(
+      'ol',
+      { class: 'fine steps' },
+      h('li', {}, h('b', {}, 'Find lyrics online'), ' (or paste them into the box yourself).'),
+      h('li', {}, h('b', {}, 'Copy for Claude'), ', paste it into the Claude app, then copy the code block in Claude’s answer (its Copy button).'),
+      h('li', {}, h('b', {}, 'Paste answer'), ' — every line then reads: Hungarian | English | three wrong translations.'),
+    ),
+    h('div', { class: 'btn-row' }, h('button', { class: 'btn ghost', onClick: findLyrics }, 'Find lyrics online')),
+    ta,
+    h('div', { class: 'fine', id: 'song-status' }, songStatus(E.text)),
+    h('div', { class: 'btn-row' }, h('button', { class: 'btn ghost', onClick: copyPrompt }, 'Copy for Claude'), h('button', { class: 'btn ghost', onClick: pasteAnswer }, 'Paste answer')),
+    field('link', 'Spotify link (optional)', 'In Spotify: ⋯ → Share → Copy link'),
+    h(
+      'div',
+      { class: 'btn-row' },
+      h('button', { class: 'btn primary', onClick: saveSong }, 'Save'),
+      h(
+        'button',
+        {
+          class: 'btn ghost',
+          onClick: () => {
+            ui.songView = 'library';
+            ui.songEdit = null;
+            render();
+          },
+        },
+        'Cancel',
+      ),
+      E.id ? h('button', { class: 'btn danger-ghost', onClick: deleteSong }, 'Delete') : null,
+    ),
+  );
+}
+
+async function playLine(card, btn) {
+  const a = card.audio;
+  if (!a) return;
+  btn.disabled = true;
+  btn.textContent = 'Playing…';
+  try {
+    await spotify.playLine(a.track, a.start, a.end);
+  } catch (e) {
+    toast(e.message || 'Spotify couldn’t play that line.');
+  }
+  setTimeout(() => {
+    btn.disabled = false;
+    btn.textContent = '▶ Play line';
+  }, 1500);
+}
+
+/** Song cards: hear the line through Spotify, or at least open the song. */
+function songActions(card) {
+  if (card.kind !== 'song' || !card.song.spotify) return null;
+  const btns = [];
+  if (card.audio && spotify.isConnected()) {
+    const b = h('button', { class: 'btn ghost small', type: 'button', onClick: (e) => playLine(card, e.currentTarget) }, '▶ Play line');
+    btns.push(b);
+  }
+  btns.push(h('a', { class: 'btn ghost small', href: spotify.trackUrl(card.song.spotify), target: '_blank', rel: 'noopener' }, 'Open in Spotify'));
+  return h('div', { class: 'q-actions' }, btns);
 }
 
 function promptCard(card, reason) {
@@ -323,10 +707,11 @@ function promptCard(card, reason) {
     h(
       'div',
       { class: 'prompt' },
-      h('div', { class: `q-text ${q.text.length > 24 ? 'long' : ''}`, lang: q.lang }, q.text, q.lang === 'hu' ? speakBtn(q.text) : null),
+      h('div', { class: `q-text ${q.text.length > 48 ? 'long xlong' : q.text.length > 24 ? 'long' : ''}`, lang: q.lang }, q.text, q.lang === 'hu' ? speakBtn(q.text) : null),
       q.chips ? h('div', { class: 'chips' }, q.chips.map((c) => h('span', { class: 'chip' }, c))) : null,
       q.cue ? h('div', { class: 'q-cue' }, q.cue) : null,
       q.hint ? h('div', { class: 'q-hint' }, q.hint) : null,
+      songActions(card),
     ),
   );
   ui.enter = false;
@@ -339,7 +724,11 @@ function optionList() {
     { class: `options ${ui.answered ? 'done' : ''}` },
     ui.options.map((o, i) => {
       const st = !ui.answered ? '' : o.correct ? 'right' : i === ui.choice ? 'wrong' : 'other';
-      const gloss = ui.answered && !o.correct ? (o.wrong ? `✗ ${o.why || 'incorrect'}` : o.gloss ? `= ${o.gloss}` : '') : '';
+      const several = ui.options.filter((x) => x.correct).length > 1;
+      // Right options can carry a note too (sentences with two right orders: what each one stresses).
+      const choseRight = ui.options[ui.choice] && ui.options[ui.choice].correct;
+      const rightNote = o.correct && (several || o.gloss) ? `✓ ${several && choseRight && i !== ui.choice ? 'also right' : 'right'}${o.gloss ? ` — ${o.gloss}` : ''}` : '';
+      const gloss = !ui.answered ? '' : o.correct ? rightNote : o.wrong ? `✗ ${o.why || 'incorrect'}` : o.gloss ? `= ${o.gloss}` : '';
       const mark = !ui.answered ? String(i + 1) : o.correct ? h('span', { html: ICON.check }) : i === ui.choice ? h('span', { html: ICON.cross }) : String(i + 1);
       return h(
         'button',
@@ -349,7 +738,7 @@ function optionList() {
           'span',
           { class: 'opt-body' },
           h('span', { class: 'opt-text', lang: o.lang }, o.text),
-          gloss ? h('span', { class: `opt-gloss ${o.wrong ? 'is-wrong' : ''}`, lang: o.wrong ? null : o.glossLang }, gloss) : null,
+          gloss ? h('span', { class: `opt-gloss ${o.wrong ? 'is-wrong' : o.correct ? 'is-right' : ''}`, lang: o.wrong || o.correct ? null : o.glossLang }, gloss) : null,
         ),
       );
     }),
@@ -375,27 +764,54 @@ function detailsPanel(card, reason) {
   const looks = (card.word && card.word.lookalikes) || [];
   const fromCard = reason && reason.type === 'confuse' ? deck.byId.get(reason.from) : null;
   const ok = ui.lastGrade > 0;
-  const right = ui.options.find((o) => o.correct);
   // In multiple choice the right answer is already highlighted; only repeat it if there's more to it.
-  const showAnswer = ui.result || !right || right.text !== a.text;
+  const showAnswer = ui.result || !ui.options.some((o) => o.correct && o.text === a.text);
   const firstTime = ui.undo && !ui.undo.prev;
+  // Sentences: the explanation is the lesson, so it goes first (the right sentence is already highlighted).
+  const noteFirst = card.kind === 'sentence';
+  const tip = {
+    sentence: 'Knew it already? Tap “Too easy” — it skips the sentence for weeks and opens harder ones sooner.',
+    song: 'Knew it already? Tap “Too easy” — it skips the line for weeks.',
+  }[card.kind];
   return h(
     'div',
     { class: `details ${ok ? 'ok' : 'bad'}` },
     ui.result ? resultBanner(ui.result) : h('div', { class: `verdict ${ok ? 'ok' : 'bad'}` }, ok ? '✓ Correct!' : '✗ Not quite'),
+    noteFirst && a.note ? h('div', { class: 'a-note' }, a.note) : null,
+    card.alts && card.alts.length ? altOrders(card.alts) : null,
     showAnswer ? h('div', { class: `a-text ${a.text.length > 28 ? 'long' : ''}`, lang: a.lang }, a.text, a.lang === 'hu' ? speakBtn(a.text) : null) : null,
     !showAnswer && a.lang === 'hu' ? h('div', { class: 'a-say', lang: 'hu' }, a.text, speakBtn(a.text)) : null,
-    ok && firstTime && !ui.result ? h('div', { class: 'tip' }, 'Knew it already? Tap “Too easy” — it skips the card for weeks and unlocks the next level sooner.') : null,
+    ok && firstTime && !ui.result ? h('div', { class: 'tip' }, tip || 'Knew it already? Tap “Too easy” — it skips the card for weeks and unlocks the next level sooner.') : null,
     a.sub ? h('div', { class: 'a-sub' }, a.sub) : null,
-    a.note ? h('div', { class: 'a-note' }, a.note) : null,
+    !noteFirst && a.note ? h('div', { class: 'a-note' }, a.note) : null,
     fromCard ? h('div', { class: 'a-looks' }, `Mix-up alert: you just had “${fromCard.word ? fromCard.word.hu : fromCard.q.text}”.`) : null,
     looks.length ? h('div', { class: 'a-looks' }, 'Don’t mix up with: ', looks.map((w, i) => [i ? ', ' : '', h('b', { lang: 'hu' }, w.hu), ` (${showEn(w.en).split(',')[0]})`])) : null,
     h('div', { class: 'a-meta' }, metaLine(card, cs)),
+    card.word ? h('button', { class: 'link small retire', onClick: retireCurrent }, 'Stop practising this word') : null,
+  );
+}
+
+/** Other valid ways to say a sentence, each with what it stresses. */
+function altOrders(alts) {
+  return h(
+    'div',
+    { class: 'alts' },
+    h('div', { class: 'alts-head' }, 'Other ways to say it'),
+    alts.map((x) =>
+      h('div', { class: 'alt' }, h('span', { class: 'alt-hu', lang: 'hu' }, x.text, speakBtn(x.text)), x.gloss ? h('span', { class: 'alt-gloss' }, x.gloss) : null),
+    ),
   );
 }
 
 function metaLine(card, cs) {
-  const where = card.kind === 'vocab' ? `${card.topic} · level ${card.level}` : skillTitle(card.skill);
+  const where =
+    card.kind === 'vocab'
+      ? `${card.topic} · level ${card.level}`
+      : card.kind === 'sentence'
+        ? `Sentence · ${card.topic} · level ${card.level}`
+        : card.kind === 'song'
+          ? card.label
+          : skillTitle(card.skill);
   if (!cs) return where;
   return `Seen ${cs.n}× · missed ${cs.w}× · memory ≈ ${fmtHours(cs.h)} · ${where}`;
 }
@@ -461,9 +877,9 @@ function typeArea() {
 
 // ---------------------------------------------------------------- progress view
 
-function masteryCounts(test) {
+function masteryCounts(test, cards = deck.cards) {
   const m = { new: 0, learning: 0, familiar: 0, strong: 0 };
-  for (const c of deck.cards) if (test(c)) m[S.mastery(state.cards[c.id])]++;
+  for (const c of cards) if (test(c) && !(c.word && state.retired[c.word.id])) m[S.mastery(state.cards[c.id])]++;
   return m;
 }
 
@@ -500,7 +916,7 @@ function unlockLevel(n) {
 }
 
 function levelsPanel() {
-  const { levels, open } = S.levelProgress(deck, state.cards, state.levelFloor);
+  const { levels, open } = S.levelProgress(deck, state.cards, state.levelFloor, state.retired);
   return h(
     'div',
     { class: 'panel' },
@@ -546,9 +962,9 @@ function statsView() {
     d.setDate(d.getDate() + 1);
   }
   const maxV = Math.max(10, ...days.map((x) => x.v[0]));
-  const tough = deck.cards
+  const tough = [...deck.cards, ...sentDeck.cards, ...songDeck.cards]
     .map((card) => ({ card, cs: state.cards[card.id] }))
-    .filter((x) => x.cs && x.cs.w > 0)
+    .filter((x) => x.cs && x.cs.w > 0 && !(x.card.word && state.retired[x.card.word.id]))
     .sort((a, b) => b.cs.d - a.cs.d || b.cs.w - a.cs.w)
     .slice(0, 12);
   const P = S.INTENSITY[state.settings.intensity] || S.INTENSITY.challenging;
@@ -566,6 +982,8 @@ function statsView() {
       masteryRow('Recognising words (HU → EN)', masteryCounts((x) => x.kind === 'vocab' && x.dir === 'hu2en')),
       masteryRow('Producing words (EN → HU)', masteryCounts((x) => x.kind === 'vocab' && x.dir === 'en2hu')),
       masteryRow('Grammar & conjugation', masteryCounts((x) => x.kind !== 'vocab')),
+      masteryRow('Sentences', masteryCounts(() => true, sentDeck.cards)),
+      songDeck.cards.length ? masteryRow('Song lines', masteryCounts(() => true, songDeck.cards)) : null,
       h('p', { class: 'fine' }, 'Strong = you’d likely still remember it in 3 weeks. Familiar = at least a day. Learning = less than a day.'),
     ),
     h(
@@ -638,6 +1056,7 @@ const tile = (v, label) => h('div', { class: 'tile' }, h('div', { class: 'tile-v
 // ---------------------------------------------------------------- words view
 
 function wordStatus(w) {
+  if (state.retired[w.id]) return 'retired';
   const a = state.cards[`${w.id}>en`];
   const b = state.cards[`${w.id}>hu`];
   if (!a && !b) return 'new';
@@ -652,6 +1071,7 @@ const WORD_FILTERS = [
   ['known', 'Known'],
   ['tough', 'Tough'],
   ['new', 'Not started'],
+  ['retired', 'Retired'],
 ];
 
 function filteredWords() {
@@ -666,9 +1086,11 @@ function filteredWords() {
       case 'known':
         return st === 'familiar' || st === 'strong';
       case 'tough':
-        return wordMisses(w) >= 2;
+        return st !== 'retired' && wordMisses(w) >= 2;
       case 'new':
         return st === 'new';
+      case 'retired':
+        return st === 'retired';
       default:
         return true;
     }
@@ -689,9 +1111,27 @@ function wordDetail(w) {
     w.lookalikes ? h('div', {}, h('span', { class: 'muted' }, 'Look-alikes: '), w.lookalikes.map((x) => x.hu).join(', ')) : null,
     h('div', { class: 'muted' }, `${w.topic} · level ${w.level}`),
     h('div', { class: 'wstats' }, rows.map(([label, cs]) => h('div', {}, h('b', {}, label), ' ', cs ? `seen ${cs.n}× · missed ${cs.w}× · memory ≈ ${fmtHours(cs.h)}` : 'not started'))),
-    speechSupported() && state.settings.speech !== 'off'
-      ? h('button', { class: 'btn ghost small', onClick: (e) => (e.stopPropagation(), speak(w.hu)) }, h('span', { html: ICON.speaker }), 'Listen')
-      : null,
+    h(
+      'div',
+      { class: 'btn-row' },
+      speechSupported() && state.settings.speech !== 'off'
+        ? h('button', { class: 'btn ghost small', onClick: (e) => (e.stopPropagation(), speak(w.hu)) }, h('span', { html: ICON.speaker }), 'Listen')
+        : null,
+      h(
+        'button',
+        {
+          class: 'btn ghost small',
+          onClick: (e) => {
+            e.stopPropagation();
+            const on = !state.retired[w.id];
+            retireWord(w.id, on);
+            refreshWordList();
+            toast(on ? `“${w.hu}” retired — it won’t come up any more.` : `“${w.hu}” is back in practice.`);
+          },
+        },
+        state.retired[w.id] ? 'Practise again' : 'Stop practising',
+      ),
+    ),
   );
 }
 
@@ -750,7 +1190,7 @@ function refreshWordList() {
 
 function grammarList() {
   const W = ui.words;
-  const { open: openLevel } = S.levelProgress(deck, state.cards, state.levelFloor);
+  const { open: openLevel } = S.levelProgress(deck, state.cards, state.levelFloor, state.retired);
   const skills = [...deck.skills].sort((a, b) => a.level - b.level || a.idx - b.idx);
   return h(
     'ul',
@@ -968,9 +1408,7 @@ function importBackup(file) {
       if (!confirm(`Replace your current progress with this backup (${n.toLocaleString()} cards met)?`)) return;
       state = s;
       saveState(state);
-      ses = S.newSession(ses.mode);
-      ui.pick = null;
-      ui.undo = null;
+      resetSessions();
       render();
       toast('Backup restored.');
     } catch (e) {
@@ -983,15 +1421,159 @@ function importBackup(file) {
 function resetAll() {
   if (!confirm('Erase ALL progress on this phone? This cannot be undone.')) return;
   if (!confirm('Really? Consider saving a backup first.')) return;
-  const settings = state.settings;
+  const { settings, songs } = state;
   state = freshState();
   state.settings = settings;
+  state.songs = songs; // your song library stays; only the practice history goes
   saveState(state);
-  ses = S.newSession('smart');
-  ui.pick = null;
-  ui.undo = null;
+  resetSessions();
   render();
   toast('Progress reset.');
+}
+
+// Retired words: search to switch a word off, and the list of switched-off words to bring back.
+function retiredSetting() {
+  const input = h('input', {
+    class: 'search',
+    type: 'search',
+    placeholder: 'Find a word to retire…',
+    value: ui.retireQ,
+    onInput: (e) => {
+      ui.retireQ = e.target.value;
+      refreshRetired();
+    },
+  });
+  return h(
+    'div',
+    { class: 'setting' },
+    h('div', { class: 'set-title' }, 'Retired words'),
+    h(
+      'p',
+      { class: 'fine' },
+      'Words you don’t need to practise any more. They stop coming up and count as mastered, so they never hold back the next level. Grammar drills that use them stay. You can also retire a word from its answer screen (“Stop practising this word”) or in Words.',
+    ),
+    h('div', { class: 'search-wrap' }, h('span', { class: 'search-icon', html: ICON.search }), input),
+    retiredLists(),
+  );
+}
+
+function retiredLists() {
+  const q = fold(ui.retireQ.trim());
+  const R = state.retired;
+  const row = (w, on) =>
+    h(
+      'li',
+      { class: 'rrow' },
+      h('div', { class: 'wmain' }, h('div', { class: 'whu', lang: 'hu' }, w.hu), h('div', { class: 'wen' }, showEn(w.en))),
+      h(
+        'button',
+        {
+          class: 'btn ghost small',
+          onClick: () => {
+            retireWord(w.id, on);
+            refreshRetired();
+          },
+        },
+        on ? 'Retire' : 'Restore',
+      ),
+    );
+  const matches = q
+    ? deck.words.filter((w) => !R[w.id] && (fold(w.hu).includes(q) || fold(w.en).includes(q) || w.alts.some((x) => fold(x).includes(q)))).slice(0, 8)
+    : [];
+  const retired = Object.keys(R)
+    .sort((a, b) => R[b] - R[a])
+    .map((id) => deck.wordById.get(id))
+    .filter(Boolean);
+  return h(
+    'div',
+    { id: 'retired-lists' },
+    q ? (matches.length ? h('ul', { class: 'rlist' }, matches.map((w) => row(w, true))) : h('p', { class: 'fine' }, 'No match (or it’s already retired).')) : null,
+    h('div', { class: 'muted count' }, retired.length ? `${retired.length} retired` : 'No retired words.'),
+    retired.length ? h('ul', { class: 'rlist' }, retired.map((w) => row(w, false))) : null,
+  );
+}
+
+function refreshRetired() {
+  const el = document.getElementById('retired-lists');
+  if (el) el.replaceWith(retiredLists());
+}
+
+async function copyText(text, done) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast(done);
+  } catch (e) {
+    toast('Couldn’t copy — long-press the text to copy it instead.');
+  }
+}
+
+function spotifySetting() {
+  const connected = spotify.isConnected();
+  const cid = h('input', { class: 'text-input', placeholder: 'Client ID', value: spotify.clientId(), autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false' });
+  const connect = async () => {
+    try {
+      await spotify.connect(cid.value);
+    } catch (e) {
+      toast(e.message);
+    }
+  };
+  if (connected) {
+    return h(
+      'div',
+      { class: 'setting' },
+      h('div', { class: 'set-title' }, 'Spotify'),
+      h('p', { class: 'fine' }, 'Connected ✓ Song cards that have a Spotify link and timestamps get a “▶ Play line” button. The line plays in the Spotify app on this phone.'),
+      h(
+        'div',
+        { class: 'btn-row' },
+        h(
+          'button',
+          {
+            class: 'btn ghost',
+            onClick: () => {
+              spotify.disconnect();
+              render();
+              toast('Spotify disconnected.');
+            },
+          },
+          'Disconnect',
+        ),
+      ),
+    );
+  }
+  return h(
+    'div',
+    { class: 'setting' },
+    h('div', { class: 'set-title' }, 'Spotify (optional)'),
+    h(
+      'p',
+      { class: 'fine' },
+      'Hear each song line before you answer. Spotify only allows this with Premium, through your own free “developer app”. It’s a one-time setup of about 5 minutes. Without it, song cards still work as printed lyrics.',
+    ),
+    h(
+      'ol',
+      { class: 'fine steps' },
+      h('li', {}, 'Open ', h('b', {}, 'developer.spotify.com/dashboard'), ', log in with your Spotify account and tap “Create app”.'),
+      h('li', {}, 'Any name and description. Under Redirect URIs add exactly ', h('code', { class: 'uri' }, spotify.redirectUri()), '. Tick “Web API”, agree, and save.'),
+      h('li', {}, 'Open the app’s Settings, copy the ', h('b', {}, 'Client ID'), ', paste it below and tap Connect.'),
+      h('li', {}, 'If Spotify says you aren’t registered, add your Spotify email under the app’s User Management.'),
+    ),
+    h('div', { class: 'btn-row' }, h('button', { class: 'btn ghost small', onClick: () => copyText(spotify.redirectUri(), 'Redirect URI copied.') }, 'Copy redirect URI')),
+    h('div', { class: 'type-row' }, cid, h('button', { class: 'btn primary', onClick: connect }, 'Connect')),
+  );
+}
+
+/** After restoring or resetting: fresh sessions and song cards. */
+function resetSessions() {
+  const mode = sessions.cards.mode;
+  rebuildSongs();
+  sessions.cards = S.newSession(mode);
+  sessions.sentences = S.newSession('smart');
+  if (ui.songFilter && !state.songs.some((s) => s.id === ui.songFilter)) ui.songFilter = null;
+  ui.songView = 'practice';
+  ui.songEdit = null;
+  ui.pick = null;
+  ui.undo = null;
 }
 
 function settingsView() {
@@ -1026,6 +1608,8 @@ function settingsView() {
         o.key === 'speech' ? h('p', { class: 'fine' }, voiceLine) : null,
       ),
     ),
+    retiredSetting(),
+    spotifySetting(),
     h(
       'div',
       { class: 'setting' },
@@ -1159,3 +1743,11 @@ if ('serviceWorker' in navigator && location.protocol !== 'file:') {
 
 render();
 focusInput();
+
+// Coming back from the Spotify login page (Settings → Spotify → Connect).
+spotify.handleRedirect().then((r) => {
+  if (!r) return;
+  toast(r.ok ? 'Spotify connected ✓ Song lines with timestamps can now be played.' : `Spotify didn’t connect: ${r.error}.`);
+  if (ui.tab === 'settings') render();
+  else go('settings');
+});

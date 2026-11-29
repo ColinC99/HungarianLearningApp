@@ -133,10 +133,11 @@ export function wordsMet(deck, st) {
 
 /**
  * Per-level progress and which levels are open for new material.
- * floor = a level you unlocked by hand ("Unlock now anyway").
+ * floor = a level you unlocked by hand ("Unlock now anyway"); retired = words you switched off
+ * (they count as mastered, so retiring words you know never holds you back).
  * Returns { levels: [{ level, total, met, mastered, unlocked }], open }.
  */
-export function levelProgress(deck, st, floor = 1) {
+export function levelProgress(deck, st, floor = 1, retired = {}) {
   const keys = Object.keys(deck.wordIdsByLevel)
     .map(Number)
     .sort((a, b) => a - b);
@@ -147,6 +148,11 @@ export function levelProgress(deck, st, floor = 1) {
     let met = 0;
     let mastered = 0;
     for (const id of ids) {
+      if (retired && retired[id]) {
+        met++;
+        mastered++;
+        continue;
+      }
       const cs = st[id + '>en'];
       if (!cs) continue;
       met++;
@@ -176,10 +182,10 @@ export function skillNeeds(skill, deck, st) {
   return missing;
 }
 
-function newVocab(deck, st, settings, avoid, open) {
+function newVocab(deck, st, settings, avoid, open, retired = {}) {
   for (const c of deck.vocabOrder) {
     if (c.level > open) break; // harder levels wait until easier ones are mastered
-    if (st[c.id] || avoid.has(c.group)) continue;
+    if (st[c.id] || avoid.has(c.group) || retired[c.word.id]) continue;
     if (settings.directions !== 'both' && c.dir !== settings.directions) continue;
     // English -> Hungarian only after you can recognise the word (half-life of ~a day).
     if (c.sib && settings.directions === 'both') {
@@ -221,12 +227,13 @@ function newGrammar(deck, st, mode, avoid, open) {
 function nextNew(deck, state, mode, rand, avoid, open) {
   const st = state.cards;
   const settings = state.settings;
-  if (mode === 'words') return newVocab(deck, st, settings, avoid, open);
+  const retired = state.retired || {};
+  if (mode === 'words') return newVocab(deck, st, settings, avoid, open, retired);
   if (mode === 'grammar') return newGrammar(deck, st, mode, avoid, open);
   const vocabFirst = rand() < (MIX[settings.mix] ?? MIX.balanced);
   return vocabFirst
-    ? newVocab(deck, st, settings, avoid, open) || newGrammar(deck, st, mode, avoid, open)
-    : newGrammar(deck, st, mode, avoid, open) || newVocab(deck, st, settings, avoid, open);
+    ? newVocab(deck, st, settings, avoid, open, retired) || newGrammar(deck, st, mode, avoid, open)
+    : newGrammar(deck, st, mode, avoid, open) || newVocab(deck, st, settings, avoid, open, retired);
 }
 
 function reasonFor(x, ses) {
@@ -248,7 +255,8 @@ export function choose(deck, state, ses, now, rand = Math.random) {
   const settings = state.settings;
   const mode = ses.mode;
   const P = INTENSITY[settings.intensity] || INTENSITY.challenging;
-  const ok = (c) => allowed(c, settings, mode);
+  const retired = state.retired || {};
+  const ok = (c) => allowed(c, settings, mode) && !(c.word && retired[c.word.id]);
   const last = ses.recent[ses.recent.length - 1];
   const lastGroup = ses.recentGroups[ses.recentGroups.length - 1];
 
@@ -296,8 +304,11 @@ export function choose(deck, state, ses, now, rand = Math.random) {
   let fresh = null;
   let pNew = 0;
   if (mode !== 'mistakes') {
-    const { open } = levelProgress(deck, st, state.levelFloor);
-    fresh = nextNew(deck, state, mode, rand, recentGroups, open);
+    if (deck.pickNew) fresh = deck.pickNew(state, recentGroups, rand); // Sentences / Songs supply their own
+    else {
+      const { open } = levelProgress(deck, st, state.levelFloor, retired);
+      fresh = nextNew(deck, state, mode, rand, recentGroups, open);
+    }
     if (fresh) {
       if (!cands.length) pNew = 1;
       else {

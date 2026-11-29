@@ -13,7 +13,7 @@ export const DEFAULTS = {
 };
 
 export function freshState() {
-  return { v: 1, created: Date.now(), cards: {}, log: [], days: {}, mix: {}, levelFloor: 1, settings: { ...DEFAULTS } };
+  return { v: 1, created: Date.now(), cards: {}, log: [], days: {}, mix: {}, levelFloor: 1, retired: {}, songs: [], settings: { ...DEFAULTS } };
 }
 
 /** Validate + fill in a loaded or imported state. Throws if it isn't one of ours. */
@@ -31,6 +31,8 @@ export function normalizeState(s) {
     days: s.days && typeof s.days === 'object' ? s.days : {},
     mix: s.mix && typeof s.mix === 'object' ? s.mix : {},
     levelFloor: Math.max(1, Number(s.levelFloor) || 1), // level unlocked by hand
+    retired: s.retired && typeof s.retired === 'object' ? s.retired : {}, // words you switched off
+    songs: Array.isArray(s.songs) ? s.songs : [], // your song library (lyrics stay on this phone)
     settings,
   };
 }

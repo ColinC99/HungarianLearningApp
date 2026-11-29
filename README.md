@@ -18,6 +18,11 @@ as the easier material sticks.
   - Verb prefixes and prefix word order (*Nem megyek be. / Gyere be!*), *-hat/-het*, comparison, word-building and participles.
   - Telling the time (*fél három* = 2:30!), dates, *szoktam* ("I usually") and *minél… annál…*.
 - **Three kinds of card:** translate (both directions), *make the form* (e.g. `ház` → "in the house" → `házban`), and *what does it mean?* (e.g. `láttuk` → "we saw it").
+- **Three sections**, switched at the top of the Study screen:
+  - **Cards:** the words and grammar above.
+  - **Sentences:** 276 English sentences in five levels. Pick a correct Hungarian translation out of four. Usually one is right, but about one in five has two right word orders (each with what it stresses); the wrong ones have the word order, an ending or the structure wrong. After you answer, a note explains the rule and often shows other valid ways to say it. Lots of them drill the tricky bits: prefixes that split off the verb (*Nem hívtam fel. / Ki nyitotta ki? / Meg akarom nézni.*), what goes in the stressed spot before the verb, *ez/az* taking the noun's ending (*ebben a házban*), and endings on pronouns (*rád, velem, nélküled*).
+  - **Songs:** lines from songs you add yourself (e.g. WellHello, Halott Pénz). Pick the right English translation out of four. With Spotify Premium you can also hear the line.
+- **Retire words** you don't need any more (Settings → *Retired words*, the Words tab, or *Stop practising this word* after answering). They stop coming up and count as mastered for unlocking levels.
 
 **Answering**
 
@@ -117,6 +122,41 @@ Each time, the app scores every card and picks (with a little randomness) among 
 
 The **Mistakes** mode drills only cards you've missed. The **Progress** tab lists your toughest cards.
 
+**Sentences and Songs** use the same memory model and the same "make me mess up" picker, each with its own queue. Sentence levels open as your word level rises, or once half of the previous sentence level has stuck for two days.
+
+## Songs
+
+No lyrics ship with the app; they're copyrighted. Instead you add the songs you like, and the lyrics are
+stored only on your phone (and in your backups).
+
+1. **Study → Songs → + Add a song.** Enter the artist and title.
+2. **Find lyrics online** looks the song up on [LRCLIB](https://lrclib.net), a free lyrics database. When it has synced lyrics, every line comes with its timestamp. You can also paste the lyrics yourself.
+3. **Copy for Claude**, paste it into the Claude app, and copy the code block from the answer. It holds each line with a natural English translation and three tempting wrong ones (wrong tense, flipped negation, a look-alike word mistaken for another).
+4. **Paste answer**, check the line counts, add the song's Spotify link if you like (Spotify → ⋯ → Share → Copy link), and **Save**.
+
+You can edit the lines any time (Manage songs → Edit). Each line reads:
+
+```
+[01:02.03] Hungarian line | English translation | wrong | wrong | wrong
+```
+
+The timestamp and the wrong translations are optional. Lines without a translation aren't practised. A
+chorus counts once. When a line has no hand-written wrong options, other lines of your songs are used instead.
+
+### Hearing the line on Spotify (optional, Premium only)
+
+Spotify only lets apps control playback for **Premium** accounts. Since February 2026 that also includes
+apps in "development mode" like this one. Setup takes about 5 minutes:
+
+1. Go to **developer.spotify.com/dashboard**, log in, and **Create app**. Any name and description will do.
+2. Under **Redirect URIs** add the app's address exactly, e.g. `https://<your-github-username>.github.io/<repo-name>/` (Settings → Spotify shows it with a Copy button). Tick **Web API**, then save.
+3. Copy the app's **Client ID** into Szókincs (Settings → Spotify) and tap **Connect**.
+4. If Spotify says you aren't registered, add your Spotify email under the app's **User Management**.
+
+After that, song cards with a Spotify link and timestamps get a **▶ Play line** button. Keep the Spotify app
+open in the background: Szókincs tells it to play the song from just before the line and pauses it when the
+next line starts. Without Premium, songs still work as printed lyrics, plus an *Open in Spotify* button.
+
 ## Backups
 
 Progress is stored on the phone. **Settings → Backup → Save file** (or **Share…** to Drive or email) now and then,
@@ -140,7 +180,7 @@ Then open <http://localhost:8000>. Open <http://localhost:8000/tests/test.html> 
 
 - **Data checks:** accents, duplicates, ambiguous prompts, verb tables.
 - **Simulation:** a 30-day simulated learner exercising the card picker.
-- **UI smoke test:** clicks through the real app.
+- **UI smoke test:** clicks through the real app, including Sentences, adding and practising a made-up song, and retiring a word.
 
 ## Adding your own words
 
@@ -161,6 +201,16 @@ menni (megy) | to go | v | Irregular: megyek, mész, megy…
 
 **Verb tables** (`verbs.js`) and **look-alike groups** (`confusables.js`) are documented at the top of each file.
 
+**Sentences** (`sentences.js`), with `@3 Topic` starting level 3:
+
+```
+English | right [/ also right (what it stresses)] | wrong / wrong… | why | other valid orders (gloss) / …
+Péter went to the cinema yesterday. | Péter tegnap moziba ment. / Tegnap Péter ment moziba. (it was Péter who went) | … / … | why | Tegnap ment Péter moziba. (it was yesterday)
+```
+
+Right and wrong options together make four; the last field is optional. The wrong sentences must be clearly
+ungrammatical, never a different but valid word order — valid orders go in as a second right option or in the last field.
+
 After editing, run the self-test page, bump `VERSION` in `sw.js`, and push.
 
 ## Files
@@ -171,9 +221,11 @@ js/main.js                   screens and interaction
 js/scheduler.js              memory model, card picking and level unlocking
 js/choices.js                picks the tempting wrong options for multiple choice
 js/deck.js                   builds cards from the data files
+js/sections.js               the Sentences and Songs sections (song parsing, lyrics lookup)
+js/spotify.js                optional Spotify login and line playback
 js/store.js                  saving progress on the phone and backups
 js/check.js, js/speech.js    typed-answer checking and pronunciation
-data/                        words, grammar drills, verb tables, look-alikes
+data/                        words, grammar drills, verb tables, look-alikes, sentences
 sw.js, manifest.webmanifest  offline support and install info
 icons/, tools/               app icons and the script that renders them from tools/icon.svg
 tests/                       self-test page and screenshot harness
