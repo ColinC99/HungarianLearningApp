@@ -126,6 +126,31 @@
             }
             $('.details').scrollIntoView();
           }
+        } else if (step === 'bulk') {
+          // Made-up songs and a stubbed lyrics service: no real lyrics are fetched or shown.
+          const w = f.contentWindow;
+          const json = (o, status = 200) => new Response(JSON.stringify(o), { status, headers: { 'content-type': 'application/json' } });
+          w.fetch = async (url) => {
+            const u = new URL(String(url));
+            const t = u.searchParams.get('track_name');
+            if (u.pathname.endsWith('/get') && t !== 'Nincs ilyen dal')
+              return json({ artistName: u.searchParams.get('artist_name'), trackName: t, instrumental: false, plainLyrics: null, syncedLyrics: '[00:01.00] Egy sor\n[00:03.50] Két sor\n[00:06.00] Három sor' });
+            return u.pathname.endsWith('/get') ? json({}, 404) : json([]);
+          };
+          $$('.sections button')[2].click();
+          await sleep(30);
+          $('#bulk-open').click();
+          await sleep(30);
+          $('#bulk-text').value = 'Teszt Elek – Próbadal\nTeszt Elek – Második próba\nKitalált Banda – Nincs ilyen dal\nKitalált Banda – Harmadik dal';
+          $('#bulk-text').dispatchEvent(new Event('input'));
+          if (p.get('run')) {
+            $('#bulk-go').click();
+            for (let i = 0; i < 100 && $('#bulk-go').disabled; i++) await sleep(20);
+            if (p.get('run') === 'library') {
+              [...d.querySelectorAll('.song-editor button')].find((b) => /Done/.test(b.textContent)).click();
+              await sleep(30);
+            }
+          }
         } else if (step === 'song' || step === 'library' || step === 'editor') {
           $$('.sections button')[2].click();
           await sleep(30);

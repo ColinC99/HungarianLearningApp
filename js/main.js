@@ -4,14 +4,14 @@ import { buildDeck, POS_LABEL } from './deck.js';
 import * as S from './scheduler.js';
 import { buildChoices, clearChoiceCache, setFallbackWords } from './choices.js';
 import { loadState, saveState, freshState, normalizeState, requestPersistence, backupBlob } from './store.js';
-import { h, dayKey, fmtHours, fold, showEn } from './util.js';
+import { h, dayKey, fmtHours, fold, showEn, norm } from './util.js';
 import { checkTyped } from './check.js';
 import { initSpeech, speak, speechSupported, hasHungarianVoice } from './speech.js';
 import { buildSentenceDeck, sentenceProgress, buildSongDeck, parseSongText, songToText, mergeTimestamps, fetchLyrics, claudePrompt, newSongId } from './sections.js';
 import * as spotify from './spotify.js';
 import { ICON } from './icons.js';
 
-const APP_VERSION = '1.3.0';
+const APP_VERSION = '1.4.0';
 
 const deck = buildDeck();
 if (deck.problems.length) console.warn('Deck problems:', deck.problems);
@@ -459,7 +459,119 @@ function emptyView() {
 // ---------------------------------------------------------------- songs: library and editor
 
 function songAdmin() {
+  if (ui.songView === 'bulk') return bulkAdd();
   return ui.songView === 'edit' && ui.songEdit ? songEditor() : songLibrary();
+}
+
+// ---- adding several songs at once: "Artist – Title" per line, lyrics looked up one by one
+
+/** "Halott Pénz – Valami van a levegőben" → { artist, title }; also accepts -, —, | or a tab. */
+function parseSongRef(line) {
+  const m = /^(.+?)\s*(?:\s[-–—|]\s|\t)\s*(.+)$/.exec(line.trim());
+  return m && m[1].trim() && m[2].trim() ? { artist: m[1].trim(), title: m[2].trim() } : null;
+}
+
+const sameSong = (a, b) => norm(a.artist) === norm(b.artist) && norm(a.title) === norm(b.title);
+
+function openBulk() {
+  ui.bulk = ui.bulk && !ui.bulk.running ? { ...ui.bulk, rows: [] } : ui.bulk || { text: '', rows: [], running: false };
+  ui.songView = 'bulk';
+  render();
+}
+
+async function runBulk() {
+  const B = ui.bulk;
+  if (B.running) return;
+  const lines = B.text
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (!lines.length) return toast('Write one song per line, like: Halott Pénz – Valami van a levegőben');
+  B.running = true;
+  B.rows = lines.map((line) => ({ line, status: 'waiting…', ok: null }));
+  render();
+  let added = 0;
+  for (const row of B.rows) {
+    const ref = parseSongRef(row.line);
+    if (!ref) {
+      Object.assign(row, { status: 'write it as Artist – Title', ok: false });
+    } else if (state.songs.some((s) => sameSong(s, ref))) {
+      Object.assign(row, { status: 'already in your songs', ok: true });
+    } else {
+      row.status = 'looking up…';
+      if (ui.songView === 'bulk') render();
+      try {
+        const res = await fetchLyrics(ref.artist, ref.title);
+        if (!res || !res.lines.length) Object.assign(row, { status: 'not found — check the spelling, or add it on its own', ok: false });
+        else {
+          const song = { id: newSongId(), title: res.title || ref.title, artist: res.artist || ref.artist, spotify: '', lines: res.lines };
+          if (state.songs.some((s) => sameSong(s, song))) Object.assign(row, { status: 'already in your songs', ok: true });
+          else {
+            state.songs.push(song);
+            saveState(state);
+            added++;
+            Object.assign(row, { status: `added · ${res.lines.length} lines${res.synced ? ' with timestamps' : ''}`, ok: true });
+          }
+        }
+      } catch (e) {
+        Object.assign(row, { status: 'couldn’t reach the lyrics service — are you online?', ok: false });
+      }
+    }
+    if (ui.songView === 'bulk') render();
+  }
+  B.running = false;
+  if (added) rebuildSongs();
+  render();
+  toast(added ? `Added ${added} song${added > 1 ? 's' : ''}. Next: tap “Translate” on each one.` : 'No new songs added.');
+}
+
+function bulkAdd() {
+  const B = ui.bulk;
+  const done = !B.running && B.rows.length > 0;
+  return h(
+    'div',
+    { class: 'song-editor' },
+    h('h2', {}, 'Add several songs'),
+    h(
+      'p',
+      { class: 'fine' },
+      'One song per line, as Artist – Title. The app looks each one up on LRCLIB and saves the lyrics on this phone. Afterwards, tap “Translate” on each song to add the English (Copy for Claude → Paste answer).',
+    ),
+    h('textarea', {
+      class: 'lyrics bulk',
+      id: 'bulk-text',
+      rows: '8',
+      spellcheck: 'false',
+      placeholder: 'Halott Pénz – Valami van a levegőben\nWellHello – …',
+      value: B.text,
+      disabled: B.running,
+      onInput: (e) => (B.text = e.target.value),
+    }),
+    B.rows.length
+      ? h(
+          'ul',
+          { class: 'bulk-results' },
+          B.rows.map((r) => h('li', { class: r.ok === true ? 'ok' : r.ok === false ? 'bad' : '' }, h('b', {}, r.line), h('span', {}, r.status))),
+        )
+      : null,
+    h(
+      'div',
+      { class: 'btn-row' },
+      h('button', { class: 'btn primary', id: 'bulk-go', disabled: B.running, onClick: runBulk }, B.running ? 'Looking up…' : done ? 'Try again' : 'Find & add all'),
+      h(
+        'button',
+        {
+          class: 'btn ghost',
+          disabled: B.running,
+          onClick: () => {
+            ui.songView = 'library';
+            render();
+          },
+        },
+        done ? 'Done' : 'Cancel',
+      ),
+    ),
+  );
 }
 
 function practiseSong(id) {
@@ -509,12 +621,13 @@ function songLibrary() {
             'div',
             { class: 'song-btns' },
             translated ? h('button', { class: 'btn ghost small', onClick: () => practiseSong(s.id) }, 'Practise') : null,
-            h('button', { class: 'btn ghost small', onClick: () => openEditor(s) }, 'Edit'),
+            h('button', { class: `btn ${translated ? 'ghost' : 'primary'} small`, onClick: () => openEditor(s) }, translated ? 'Edit' : 'Translate'),
           ),
         );
       }),
     ),
     h('button', { class: 'btn primary big', onClick: () => openEditor(null) }, '+ Add a song'),
+    h('button', { class: 'btn ghost', id: 'bulk-open', onClick: openBulk }, '+ Add several songs at once'),
   );
 }
 

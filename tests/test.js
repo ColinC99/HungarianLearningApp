@@ -686,6 +686,46 @@ async function uiTest() {
     }
   }
 
+  // Bulk add: lyrics service stubbed — one found, one not found, one already saved, one badly written
+  {
+    const realFetch = w.fetch;
+    const json = (o, status = 200) => new Response(JSON.stringify(o), { status, headers: { 'content-type': 'application/json' } });
+    w.fetch = async (url, init) => {
+      const u = new URL(String(url), w.location.href);
+      if (u.hostname !== 'lrclib.net') return realFetch(url, init);
+      const t = u.searchParams.get('track_name');
+      if (u.pathname.endsWith('/get') && t === 'Első dal')
+        return json({ artistName: 'Teszt Elek', trackName: 'Első dal', instrumental: false, plainLyrics: null, syncedLyrics: '[00:01.00] Egy sor\n[00:03.50] Két sor' });
+      return u.pathname.endsWith('/get') ? json({ message: 'not found' }, 404) : json([]);
+    };
+    try {
+      const before = stored().songs.length;
+      $('.mode.manage').click();
+      await sleep(20);
+      $('#bulk-open').click();
+      await sleep(20);
+      const ta = $('#bulk-text');
+      ta.value = 'Teszt Elek – Első dal\nTeszt Elek - Nincs ilyen dal\nteszt elek – próbadal\ncsak egy cím';
+      ta.dispatchEvent(new w.Event('input'));
+      $('#bulk-go').click();
+      for (let i = 0; i < 200 && $('#bulk-go') && $('#bulk-go').disabled; i++) await sleep(20);
+      const ok = $$('.bulk-results li.ok').length;
+      const bad = $$('.bulk-results li.bad').length;
+      const songs = stored().songs;
+      if (songs.length !== before + 1) err(`UI: bulk add should add exactly one new song, went from ${before} to ${songs.length}`);
+      const added = songs.find((s) => s.title === 'Első dal');
+      if (!added || added.lines.length !== 2 || added.lines[1].t !== 3500) err('UI: bulk-added song should keep its lyrics and timestamps');
+      if (ok !== 2 || bad !== 2) err(`UI: bulk add results should be 2 ok (added, already there) and 2 failed, got ${ok} ok / ${bad} failed`);
+      [...$$('.song-editor button')].find((b) => /Done/.test(b.textContent)).click();
+      await sleep(20);
+      const tr = $$('.song-row .btn').filter((b) => b.textContent === 'Translate').length;
+      if (tr !== 1) err(`UI: an untranslated song should offer “Translate” (found ${tr})`);
+      ui.steps.push(`bulk add ok · ${ok} ok, ${bad} failed · ${songs.length} songs`);
+    } finally {
+      w.fetch = realFetch;
+    }
+  }
+
   // Retire a word from its answer screen, restore it in Settings, retire one by searching
   $$('.sections button')[0].click();
   await sleep(20);

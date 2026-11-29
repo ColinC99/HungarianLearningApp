@@ -1524,3 +1524,39 @@ h2 {
     animation: none;
   }
 }
+
+/* Adding several songs at once */
+.lyrics.bulk {
+  min-height: 160px;
+}
+.bulk-results {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.bulk-results li {
+  display: flex;
+  flex-direction: column;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.bulk-results li span {
+  font-size: 13px;
+  color: var(--muted);
+}
+.bulk-results li.ok span {
+  color: var(--green-strong);
+}
+.bulk-results li.bad span {
+  color: var(--red);
+}
+#bulk-open {
+  margin-top: 8px;
+  width: 100%;
+}
