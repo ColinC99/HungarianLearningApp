@@ -108,11 +108,35 @@ async function api(method, path, body) {
   });
 }
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** What Spotify is playing right now ({ is_playing, progress_ms, item: { id } }), or null. */
+async function playerState() {
+  const r = await api('GET', '/me/player');
+  if (r.status !== 200) return null;
+  return r.json().catch(() => null);
+}
+
+/** Waits until Spotify reports this track as actually playing. */
+async function waitPlaying(trackId, ms) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    const s = await playerState().catch(() => null);
+    if (s && s.is_playing && s.item && s.item.id === trackId) return s;
+    await sleep(250);
+  }
+  return null;
+}
+
 let stopTimer = 0;
+let playNo = 0;
 /** Plays one line: from just before its timestamp until the next line starts. */
 export async function playLine(trackId, startMs, endMs) {
   clearTimeout(stopTimer);
-  const body = { uris: [`spotify:track:${trackId}`], position_ms: Math.max(0, Math.round(startMs - 400)) };
+  const mine = ++playNo;
+  const from = Math.max(0, Math.round(startMs - 400));
+  const body = { uris: [`spotify:track:${trackId}`], position_ms: from };
+  let device = '';
   let r = await api('PUT', '/me/player/play', body);
   if (r.status === 404) {
     // No active device: pick the phone (or anything) that the Spotify app is running on.
@@ -120,13 +144,31 @@ export async function playLine(trackId, startMs, endMs) {
     const list = d.ok ? (await d.json()).devices || [] : [];
     const dev = list.find((x) => x.type === 'Smartphone') || list[0];
     if (!dev) throw new Error('Open the Spotify app on your phone (play and pause any song), then try again.');
-    r = await api('PUT', `/me/player/play?device_id=${encodeURIComponent(dev.id)}`, body);
+    device = dev.id;
+    r = await api('PUT', `/me/player/play?device_id=${encodeURIComponent(device)}`, body);
   }
   if (r.status === 403) throw new Error('Spotify only allows this with a Premium account.');
   if (r.status === 401) throw new Error('Spotify rejected the login — reconnect in Settings.');
   if (!r.ok) throw new Error(`Spotify couldn’t play the line (${r.status}).`);
-  const duration = Math.min(15000, Math.max(1500, endMs - startMs + 700));
-  stopTimer = setTimeout(() => api('PUT', '/me/player/pause').catch(() => {}), duration);
+
+  // The Spotify app often ignores position_ms (especially when the command wakes it up) and starts
+  // the song from 0:00. So wait until it really plays, check where it is, and jump to the line.
+  const dev = device ? `&device_id=${encodeURIComponent(device)}` : '';
+  let s = await waitPlaying(trackId, 5000);
+  if (mine !== playNo) return; // another line was started meanwhile
+  if (!s || Math.abs(s.progress_ms - from) > 1500) {
+    await api('PUT', `/me/player/seek?position_ms=${from}${dev}`);
+    await sleep(400);
+    const after = await waitPlaying(trackId, 2500);
+    if (mine !== playNo) return;
+    s = after && Math.abs(after.progress_ms - from) <= 3000 ? after : null;
+  }
+  // Time the pause from where Spotify really is, so the whole line is heard.
+  const at = s ? s.progress_ms : from;
+  const duration = Math.min(15000, Math.max(1500, endMs + 700 - at));
+  stopTimer = setTimeout(() => {
+    if (mine === playNo) api('PUT', '/me/player/pause').catch(() => {});
+  }, duration);
 }
 
 /** Track ID from a share link (open.spotify.com/track/…) or a spotify:track:… URI. */

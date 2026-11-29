@@ -11,7 +11,7 @@ import { buildSentenceDeck, sentenceProgress, buildSongDeck, parseSongText, song
 import * as spotify from './spotify.js';
 import { ICON } from './icons.js';
 
-const APP_VERSION = '1.4.1';
+const APP_VERSION = '1.4.2';
 
 const deck = buildDeck();
 if (deck.problems.length) console.warn('Deck problems:', deck.problems);

@@ -14,7 +14,7 @@ import GRAMMAR from '../data/grammar.js';
 import { VERBS } from '../data/verbs.js';
 import SENTENCES from '../data/sentences.js';
 import { parseSentences, buildSentenceDeck, sentenceProgress, parseSongText, songToText, mergeTimestamps, tsToMs, msToTs, buildSongDeck, claudePrompt, applyNumberedAnswer } from '../js/sections.js';
-import { parseTrackId } from '../js/spotify.js';
+import { parseTrackId, playLine } from '../js/spotify.js';
 
 // A made-up song for the parser and UI tests (no real lyrics in this repo).
 const SONG_TEXT = [
@@ -841,6 +841,62 @@ async function uiTest() {
     err(`manifest check failed: ${e}`);
   }
   return ui;
+}
+
+// ---------------------------------------------------------------- Spotify line playback (fake Spotify, no account)
+async function spotifyTest() {
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const realFetch = window.fetch;
+  const track = '4uLU6hMCjMI75M1A2tKUQC';
+  const results = [];
+  localStorage.setItem('szokincs:spotify', JSON.stringify({ clientId: 'x'.repeat(32), access: 'tok', refresh: 'ref', expires: Date.now() + 3600e3 }));
+  try {
+    for (const honours of [false, true]) {
+      // A fake Spotify app: it may ignore position_ms (the bug seen on a phone) and start at 0:00.
+      const p = { playing: false, pos: 0, calls: [] };
+      window.fetch = async (url, init = {}) => {
+        const u = new URL(String(url));
+        if (u.hostname !== 'api.spotify.com') return realFetch(url, init);
+        const call = `${init.method || 'GET'} ${u.pathname}`;
+        p.calls.push(call + (u.search ? u.search : ''));
+        if (call === 'PUT /v1/me/player/play') {
+          p.playing = true;
+          p.pos = honours ? JSON.parse(init.body).position_ms : 0;
+          return new Response(null, { status: 204 });
+        }
+        if (call === 'PUT /v1/me/player/seek') {
+          p.pos = Number(u.searchParams.get('position_ms'));
+          return new Response(null, { status: 204 });
+        }
+        if (call === 'PUT /v1/me/player/pause') {
+          p.playing = false;
+          p.pausedAt = Date.now();
+          return new Response(null, { status: 204 });
+        }
+        if (call === 'GET /v1/me/player') return new Response(JSON.stringify({ is_playing: p.playing, progress_ms: p.pos, item: { id: track } }), { status: 200 });
+        return new Response('{}', { status: 404 });
+      };
+      const t0 = Date.now();
+      await playLine(track, 5100, 9800);
+      const seeks = p.calls.filter((c) => c.startsWith('PUT /v1/me/player/seek'));
+      if (!honours && (seeks.length !== 1 || !seeks[0].includes('position_ms=4700'))) err(`Spotify: a device that starts at 0:00 should be sent to 4.7 s, calls: ${p.calls.join(', ')}`);
+      if (honours && seeks.length) err(`Spotify: no seek needed when the start position is honoured, calls: ${p.calls.join(', ')}`);
+      await wait(8000);
+      const played = p.pausedAt ? p.pausedAt - t0 : null;
+      if (!played) err('Spotify: the line was never paused');
+      else if (played < 5000 || played > 7500) err(`Spotify: line should play about 5.8 s (4.7 s → 10.5 s), paused after ${played} ms`);
+      results.push(`${honours ? 'honours start' : 'ignores start'}: ${seeks.length} seek, paused after ${played} ms`);
+    }
+    return results.join(' · ');
+  } finally {
+    window.fetch = realFetch;
+    localStorage.removeItem('szokincs:spotify');
+  }
+}
+try {
+  out.info.spotify = await spotifyTest();
+} catch (e) {
+  err(`Spotify test crashed: ${e && e.stack ? e.stack : e}`);
 }
 
 try {
